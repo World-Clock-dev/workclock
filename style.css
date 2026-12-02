@@ -1287,3 +1287,9 @@ button.vbar.on .vbarName{text-decoration:underline}
 @media(max-width:480px){.supGroupTabs .segTab{padding:9px 10px;font-size:13px}}
 .supGroupTabs{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;overflow:visible}
 .supGroupTabs .segTab{white-space:normal;line-height:1.2;text-align:center;min-width:0}
+/* Day marks in Shift Details */
+.dgMarkBtn{width:100%;min-height:44px;border:1px dashed transparent;border-radius:9px;background:none;display:grid;place-items:center}
+.dgMarkBtn:hover{border-color:var(--line);background:#f8fafc}
+.dgCell.marked{background:#fff7ed}.dgCell .markTag{font-size:10px}
+.dgBtn .markTag{margin-top:2px}
+.markNote{margin:4px 0 8px;color:#9a3412}

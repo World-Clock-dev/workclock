@@ -1592,6 +1592,9 @@
         return true;
       });
       const dayKeys=bounds.slice(0,7).map(b=>iso(new Date(b)));
+      // Days marked No show / Absent / leave (from the Dashboard or Performance).
+      let markBy=new Map();try{markBy=new Map(((await api(`/api/performance?marks=1&from=${dayKeys[0]}&to=${dayKeys[6]}`)).marks||[]).map(m=>[`${m.employee_id}|${m.day}`,m]));}catch{}
+      const markTag=(emp,k)=>{const m=markBy.get(`${emp.id}|${k}`);return m?`<span class="markTag ${['paid','approved'].includes(m.mark)?'good':''}">${esc(MARK_SHORT[m.mark]||m.mark)}</span>`:'';};
       dayKeys.forEach((k,i)=>{const th=$(['dgMon','dgTue','dgWed','dgThu','dgFri','dgSat','dgSun'][i]);
         if(th){const d=new Date(k+'T12:00:00');th.innerHTML=`${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]}<span class="dgDate">${d.getMonth()+1}/${d.getDate()}</span>`;
           th.classList.toggle('dgPicked',shiftDate===k);}});
@@ -1616,12 +1619,13 @@
         let weekPaid=0;
         const cells=dayKeys.map(k=>{
           const list=(perDay[k]||[]).slice().sort((a,b)=>new Date(a.shift.clock_in)-new Date(b.shift.clock_in));
-          if(!list.length)return `<td class="dgCell empty${shiftDate===k?' dgPicked':''}"><span class="dgDash">–</span></td>`;
+          const wd=dayKeys.indexOf(k)<5,mk=markBy.get(`${emp.id}|${k}`);
+          if(!list.length)return `<td class="dgCell empty${shiftDate===k?' dgPicked':''}${mk?' marked':''}">${wd?`<button class="dgMarkBtn" type="button" data-sd-emp="${emp.id}" data-sd-name="${esc(emp.name)}" data-sd-day="${k}" data-sd-mark="${mk?mk.mark:''}" title="Tap to mark this day">${mk?markTag(emp,k):'<span class="dgDash">–</span>'}</button>`:'<span class="dgDash">–</span>'}</td>`;
           const paid=list.reduce((a,e)=>a+e.share,0);weekPaid+=paid;
           const open=list.some(e=>!e.shift.clock_out),pend=list.some(e=>e.shift.manager_review_status==='pending');
           const started=list.filter(e=>e.startsHere).length,carried=list.some(e=>!e.startsHere);
           const away=list.some(e=>Number(e.shift.rejected_count||0)>0);
-          const flags=[started>1?`<span class="dgTag">${started}×</span>`:'',carried?'<span class="dgTag">carried</span>':'',pend?'<span class="dgTag warn">review</span>':'',away?'<span class="dgTag warn">location</span>':'',open?'<span class="dgTag live">open</span>':''].join('');
+          const flags=[started>1?`<span class="dgTag">${started}×</span>`:'',carried?'<span class="dgTag">carried</span>':'',pend?'<span class="dgTag warn">review</span>':'',away?'<span class="dgTag warn">location</span>':'',open?'<span class="dgTag live">open</span>':'',markTag(emp,k)].join('');
           return `<td class="dgCell${shiftDate===k?' dgPicked':''}"><button class="dgBtn${pend?' pend':''}" data-emp="${emp.id}" data-day="${k}" type="button"><b>${paid.toFixed(2)}</b>${flags}</button></td>`;
         }).join('');
         const est=emp.employment_status||'active';
@@ -1631,11 +1635,13 @@
       }).join('')||'<tr><td colspan="9">No employees match.</td></tr>';
 
       playRowsIn($('rows'));
+      document.querySelectorAll('[data-sd-day]').forEach(b=>b.onclick=()=>openDayMark(b.dataset.sdEmp,b.dataset.sdName,b.dataset.sdDay,b.dataset.sdMark));
       function renderDayDetail(empId,dayKey){
         const emp=(j.employees||[]).find(e=>String(e.id)===String(empId));
         const entries=((byEmpDay[empId]||{})[dayKey]||[]).slice().sort((a,b)=>new Date(a.shift.clock_in)-new Date(b.shift.clock_in));
         const list=entries.map(e=>e.shift);
-        const head=`<div class="dgDetailHead"><b>${esc(emp?emp.name:'')}</b> — ${esc(fmtDay(new Date(dayKey+'T12:00:00')))}<button class="mini secondary dgClose" type="button">Close</button></div>`;
+        const dm=markBy.get(`${empId}|${dayKey}`),wdd=dayKeys.indexOf(dayKey)<5;
+        const head=`<div class="dgDetailHead"><b>${esc(emp?emp.name:'')}</b> — ${esc(fmtDay(new Date(dayKey+'T12:00:00')))}${dm?` ${markTag({id:empId},dayKey)}`:''}${wdd?`<button class="mini secondary" type="button" data-sd-emp="${esc(empId)}" data-sd-name="${esc(emp?emp.name:'')}" data-sd-day="${dayKey}" data-sd-mark="${dm?dm.mark:''}">${dm?'Change mark':'Mark day'}</button>`:''}<button class="mini secondary dgClose" type="button">Close</button></div>${dm?`<p class="small markNote">Marked <b>${esc(MARK_LABEL[dm.mark]||dm.mark)}</b>${dm.note?` · “${esc(dm.note)}”`:''}. This changes the performance score only, not pay.</p>`:''}`;
         if(!entries.length)return head+'<p class="muted small">No hours recorded for this day.</p>';
         const cards=entries.map((entry,idx)=>{
           const x=entry.shift;
@@ -1688,6 +1694,7 @@
         document.querySelectorAll('.dgBtn.open').forEach(x=>x.classList.remove('open'));
         if(already)return;
         holder.innerHTML=renderDayDetail(empId,dayKey);
+        holder.querySelectorAll('[data-sd-day]').forEach(b=>b.onclick=()=>openDayMark(b.dataset.sdEmp,b.dataset.sdName,b.dataset.sdDay,b.dataset.sdMark));
         row.dataset.day=dayKey;row.classList.remove('hide');
         const btn=document.querySelector(`.dgBtn[data-emp="${empId}"][data-day="${dayKey}"]`);
         if(btn)btn.classList.add('open');
@@ -1863,7 +1870,9 @@
   const MARK_SHORT={no_show:'No show',absent:'Absent',unpaid:'Unpaid',paid:'Paid leave',approved:'Approved'};
   const credTag=c=>c==null?'<span class="muted">—</span>':c===1?'<span class="ok">Full</span>':c===0.5?'<span class="half">Half</span>':'<span class="zero">Zero</span>';
   async function markDay(empId,day,mark,note){
-    return api('/api/performance',{method:'PATCH',body:JSON.stringify({action:'day_mark',employeeId:Number(empId),day,mark:mark||null,note:note||''})});
+    const r=await api('/api/performance',{method:'PATCH',body:JSON.stringify({action:'day_mark',employeeId:Number(empId),day,mark:mark||null,note:note||''})});
+    if(managerMode)mgrRender().catch(()=>{}); // Weekly Paid Hours and Shift Details both show the mark
+    return r;
   }
   function openDayMark(empId,name,day,current,after){
     let box=$('dayMarkModal');
