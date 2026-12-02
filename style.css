@@ -1279,3 +1279,11 @@ button.vbar.on .vbarName{text-decoration:underline}
 .sugPts{font-size:12px;font-weight:900;color:#15803d;white-space:nowrap}
 .sugTip{font-weight:700;margin-top:2px}
 .ringTxt{padding:0 14px}.ringTxt span{font-size:11px;line-height:1.15;max-width:88px;margin:3px auto 0}
+/* Supply type tabs */
+.supGroupTabs{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:4px;margin:10px 0 6px;max-width:100%;scrollbar-width:none}
+.supGroupTabs::-webkit-scrollbar{display:none}
+.supGroupTabs .segTab{flex:1 0 auto;white-space:nowrap;padding:10px 14px;font-size:14px}
+.tabBadge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#f97316;color:#fff;font-size:11px;font-weight:900;margin-left:4px}
+@media(max-width:480px){.supGroupTabs .segTab{padding:9px 10px;font-size:13px}}
+.supGroupTabs{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;overflow:visible}
+.supGroupTabs .segTab{white-space:normal;line-height:1.2;text-align:center;min-width:0}
