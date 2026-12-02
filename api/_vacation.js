@@ -1,6 +1,5 @@
 import { sql, sqlBatch, settingNumber, nowIso } from './_db.js';
 import { effectiveShiftPay } from './_time.js';
-import { pdfVacation, RULES as PERF_RULES } from './performance.js';
 
 /* Vacation: 40 hours of vacation for every 2,080 paid hours worked
    (52 weeks x 40 hours), i.e. 0.769 hours per 40-hour week.
@@ -11,10 +10,10 @@ import { pdfVacation, RULES as PERF_RULES } from './performance.js';
    therefore never lost when old shift rows are cleaned up. */
 
 export const VACATION_PER_HOUR = 40 / 2080;
-/* From the week of 2026-11-30 vacation follows the owner's performance PDF
-   (see performance.js): 0.77 h x min(hours/40, 1) x weekly performance, at
-   most 40 h a year. Hours earned before that keep the formula above. */
-export const PDF_FROM_TS = Date.parse(PERF_RULES.vacationFrom + 'T05:00:00Z'); // midnight Eastern
+/* From the week of 2026-11-30 vacation is no longer earned: the owner replaced
+   it with the weekly performance bonus (see performance.js). Hours earned
+   before that date are kept and can still be used. */
+export const PDF_FROM_TS = Date.parse('2026-11-30T05:00:00Z'); // midnight Eastern
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS vacation_bank (
@@ -103,9 +102,6 @@ export async function vacationSummary(startIso, endIso) {
     if (old) r.old_paid_hours += paid;
     if (t >= s0 && t < e0) { r.range_paid_hours += paid; if (old) r.old_range_paid_hours += paid; }
   }
-  // Vacation from performance (PDF formula), finalized and provisional.
-  let pdf = new Map();
-  try { pdf = await pdfVacation(); } catch (e) { console.error('pdf vacation', e); }
   for (const b of bank) {
     const r = row.get(String(b.employee_id)); if (!r) continue;
     r.all_paid_hours += Number(b.paid_hours || 0); r.old_paid_hours += Number(b.paid_hours || 0);
@@ -118,8 +114,7 @@ export async function vacationSummary(startIso, endIso) {
   const round = v => Math.round(v * 100) / 100, today = new Date().toISOString().slice(0, 10);
   return [...row.values()].map(r => {
     const rec = recBy.get(r.employee_id) || {}, opening = Number(rec.vacation_opening_hours || 0);
-    const p = pdf.get(r.employee_id) || { final: 0, provisional: 0, byWeek: [] };
-    const pdfRange = p.byWeek.filter(([wk]) => { const t = Date.parse(wk + 'T12:00:00Z'); return t >= s0 && t < e0; }).reduce((a, [, h]) => a + h, 0);
+    const p = { final: 0, provisional: 0 }, pdfRange = 0; // vacation from performance was cancelled
     const oldEarned = r.old_paid_hours * VACATION_PER_HOUR;
     const rangeEarned = r.old_range_paid_hours * VACATION_PER_HOUR + pdfRange, allEarned = oldEarned + opening + p.final + p.provisional;
     const from = eligibleFrom(rec.start_date || null);

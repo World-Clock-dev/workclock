@@ -53,6 +53,9 @@ export default async function handler(req, res) {
         if (!r.length) return json(res, 400, { error: 'This request has already been answered.' });
         return json(res, 200, { ok: true });
       }
+      // The owner replaced vacation with the weekly performance bonus (Dec 2026).
+      return json(res, 400, { error: 'Vacation is unavailable right now.', code: 'vacation_unavailable' });
+      // eslint-disable-next-line no-unreachable
       const s = day(b.start), e = day(b.end), hours = Number(b.hours), note = String(b.note || '').trim().slice(0, 300);
       if (!s || !e || e < s) return json(res, 400, { error: 'Choose the first and last day of your vacation.' });
       if ((Date.parse(e) - Date.parse(s)) / 86400000 > 60) return json(res, 400, { error: 'A request can cover up to 60 days.' });

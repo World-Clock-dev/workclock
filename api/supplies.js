@@ -1,7 +1,9 @@
 import { vacationSummary } from './_vacation.js';
 import { managerUnread, employeeUnread } from './chat.js';
 import { pendingVacationRequests, unseenVacationAnswers } from './vacreq.js';
-import { sql, sqlBatch, json, getManager, getEmployeeSession, requireSameOrigin, audit, nowIso } from './_db.js';
+import { pendingBonusRequests, unseenBonusAnswers, managerReminders } from './performance.js';
+import { sql, sqlBatch, json, getManager, getEmployeeSession, requireSameOrigin, audit, nowIso, settingNumber } from './_db.js';
+import { catalogRows, plan as catalogPlan } from './_catalog.js';
 
 /* Tools & Supplies.
    Employees ask for supplies from their page; the manager sees the request in
@@ -95,7 +97,16 @@ const SCHEMA = [
      item TEXT NOT NULL,
      size TEXT NOT NULL,
      qty INTEGER NOT NULL)`,
-  `CREATE INDEX IF NOT EXISTS uniform_request_lines_request ON uniform_request_lines(request_id)`
+  `CREATE INDEX IF NOT EXISTS uniform_request_lines_request ON uniform_request_lines(request_id)`,
+  // Company property in a painter's hands: every delivered returnable item, until it comes back.
+  `CREATE TABLE IF NOT EXISTS supply_assignments (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     employee_id INTEGER NOT NULL REFERENCES employees(id),
+     item_id INTEGER, item_name TEXT NOT NULL, request_id INTEGER,
+     qty INTEGER NOT NULL, delivered_at TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'assigned', returned_qty INTEGER NOT NULL DEFAULT 0,
+     returned_at TEXT, return_note TEXT, updated_by INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS supply_assignments_emp ON supply_assignments(employee_id, status)`
 ];
 
 /* Starting catalog from the Tools & Supplies specification (paint and
@@ -129,6 +140,8 @@ async function ensureTables() {
   if (!cols.includes('deleted_at')) mig.push(['ALTER TABLE supply_items ADD COLUMN deleted_at TEXT']);
   // 'min' = kept on the shelf with a minimum; 'demand' = bought when someone asks, no stock kept.
   if (!cols.includes('stock_mode')) mig.push(["ALTER TABLE supply_items ADD COLUMN stock_mode TEXT NOT NULL DEFAULT 'min'"]);
+  // Company property that must come back when the painter's job ends.
+  if (!cols.includes('returnable')) mig.push(['ALTER TABLE supply_items ADD COLUMN returnable INTEGER NOT NULL DEFAULT 0']);
   const ucols = (await sql`SELECT name FROM pragma_table_info('uniform_request_lines')`).map(c => c.name);
   if (!ucols.includes('unit_price')) mig.push(['ALTER TABLE uniform_request_lines ADD COLUMN unit_price REAL']);
   // employee_seen = 0 once the manager decides, until the painter opens that page.
@@ -167,7 +180,7 @@ async function linesFor(requestIds) {
   const rows = [];
   for (let i = 0; i < requestIds.length; i += 90) {
     const part = requestIds.slice(i, i + 90);
-    const strings = ['SELECT l.id,l.request_id,l.item_id,l.item_name,l.unit,l.qty_requested,l.qty_given,i.quantity AS on_shelf,i.stock_mode FROM supply_request_lines l LEFT JOIN supply_items i ON i.id=l.item_id WHERE l.request_id IN ('];
+    const strings = ['SELECT l.id,l.request_id,l.item_id,l.item_name,l.unit,l.qty_requested,l.qty_given,i.quantity AS on_shelf,i.stock_mode,i.returnable FROM supply_request_lines l LEFT JOIN supply_items i ON i.id=l.item_id WHERE l.request_id IN ('];
     part.forEach((_, k) => strings.push(k < part.length - 1 ? ',' : ') ORDER BY l.id'));
     rows.push(...await sql(strings, ...part));
   }
@@ -203,10 +216,25 @@ async function uniformPrices() {
 async function freeRules() {
   const rows = await sql`SELECT key,value FROM app_settings WHERE key LIKE 'uniform_free_%'`;
   const m = Object.fromEntries(rows.map(r => [r.key, r.value]));
-  const period = m.uniform_free_period === 'month' ? 'month' : 'year';
+  const period = 'year'; // the owner: free limits reset every calendar year
   const limits = Object.fromEntries(UNIFORM_ITEMS.map(k => { const v = Number(m['uniform_free_limit_' + k]); return [k, Number.isInteger(v) && v >= 0 ? v : 1]; }));
   return { period, limits };
 }
+/* Each uniform item: kept in stock with a minimum (alert below it, all sizes together)
+   or On demand (bought when asked). app_settings uniform_mode_<item>, uniform_min_<item>. */
+async function uniformStockRules() {
+  const rows = await sql`SELECT key,value FROM app_settings WHERE key LIKE 'uniform_mode_%' OR key LIKE 'uniform_min_%'`;
+  const m = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  return Object.fromEntries(UNIFORM_ITEMS.map(k => [k, { mode: m['uniform_mode_' + k] === 'demand' ? 'demand' : 'min', min: Math.max(0, Number(m['uniform_min_' + k]) || 0) }]));
+}
+export const UNI_NAME = { tshirt_half: 'T-shirt, half sleeve', tshirt_full: 'T-shirt, full sleeve', trousers: 'Trousers', jacket: 'Jacket', hoodie: 'Hoodie' };
+async function uniformLow() {
+  const rules = await uniformStockRules();
+  const tot = new Map((await sql`SELECT item,SUM(qty) AS n FROM uniform_stock GROUP BY item`).map(r => [r.item, Number(r.n || 0)]));
+  return UNIFORM_ITEMS.filter(k => rules[k].mode === 'min' && rules[k].min > 0 && (tot.get(k) || 0) < rules[k].min)
+    .map(k => ({ id: 'u_' + k, name: `Uniform · ${UNI_NAME[k]}`, unit: 'Piece', quantity: tot.get(k) || 0, full_qty: 0, low_at: rules[k].min, uniform: true }));
+}
+const allLow = async () => [...await lowItems(), ...await uniformLow()];
 function periodStart(period, d = new Date()) {
   return new Date(Date.UTC(d.getUTCFullYear(), period === 'month' ? d.getUTCMonth() : 0, 1)).toISOString();
 }
@@ -235,6 +263,27 @@ const lineAmount = (l, prices) => money(Number(l.qty) * (l.unit_price != null ? 
 async function pendingRecordChanges() {
   try { return Number((await sql`SELECT count(*) AS n FROM record_change_requests WHERE status='pending'`)[0].n); } catch { return 0; }
 }
+/* For open requests: what this painter already has or had of each item, and how often
+   they ask, so the manager sees repeat requests before approving. */
+async function addHistory(reqs) {
+  const open = reqs.filter(r => r.status === 'pending' || r.status === 'approved');
+  if (!open.length) return;
+  const since90 = new Date(Date.now() - 90 * 86400000).toISOString(), now = new Date(), month0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const given = await sql`SELECT r.employee_id,l.item_id,r.decided_at,COALESCE(l.qty_given,0) AS q FROM supply_request_lines l JOIN supply_requests r ON r.id=l.request_id WHERE r.status='given'`;
+  const asked = await sql`SELECT r.id,r.employee_id,l.item_id FROM supply_request_lines l JOIN supply_requests r ON r.id=l.request_id WHERE r.created_at>=${since90} AND r.status<>'cancelled'`;
+  const held = await sql`SELECT employee_id,item_id,SUM(qty-returned_qty) AS n,MAX(delivered_at) AS last FROM supply_assignments WHERE status='assigned' GROUP BY employee_id,item_id`;
+  const k = (e, i) => `${e}|${i}`, heldBy = new Map(held.map(h => [k(h.employee_id, h.item_id), h]));
+  for (const r of open) for (const l of r.lines) {
+    const g = given.filter(x => k(x.employee_id, x.item_id) === k(r.employee_id, l.item_id) && Number(x.q) > 0);
+    const last = g.reduce((m, x) => x.decided_at > m ? x.decided_at : m, '');
+    const h = heldBy.get(k(r.employee_id, l.item_id));
+    l.hist = { last_given_at: last || null, ever_given: g.reduce((a, x) => a + Number(x.q), 0),
+      month_qty: g.filter(x => x.decided_at >= month0).reduce((a, x) => a + Number(x.q), 0),
+      d90_qty: g.filter(x => x.decided_at >= since90).reduce((a, x) => a + Number(x.q), 0),
+      d90_requests: new Set(asked.filter(x => k(x.employee_id, x.item_id) === k(r.employee_id, l.item_id) && Number(x.id) !== Number(r.id)).map(x => x.id)).size,
+      holding: h ? Number(h.n) : 0 };
+  }
+}
 const lowItems = () => sql`SELECT id,name,unit,quantity,full_qty,low_at FROM supply_items
   WHERE deleted_at IS NULL AND active=1 AND stock_mode<>'demand' AND ((full_qty>0 AND quantity*5<full_qty) OR (low_at>0 AND quantity<low_at)) ORDER BY CASE WHEN full_qty>0 THEN CAST(quantity AS REAL)/full_qty ELSE 0 END, name`;
 
@@ -258,13 +307,15 @@ async function withUniformLines(reqs) {
    all in one transaction. Returns an error object, or null when done. */
 async function deliverUniforms(id, employeeId, lines, free, note, managerId, now) {
   const stock = new Map((await sql`SELECT item,size,qty FROM uniform_stock`).map(r => [r.item + '|' + r.size, r.qty]));
-  const need = new Map();
-  for (const l of lines) need.set(l.item + '|' + l.size, (need.get(l.item + '|' + l.size) || 0) + Number(l.qty));
+  const rules = await uniformStockRules(), need = new Map();
+  // On-demand items are bought when asked: no stock to take them from.
+  for (const l of lines) if (rules[l.item]?.mode !== 'demand') need.set(l.item + '|' + l.size, (need.get(l.item + '|' + l.size) || 0) + Number(l.qty));
   for (const [k, q] of need) {
     const have = stock.get(k) || 0;
     if (q > have) { const [item, size] = k.split('|'); return { error: `Not enough in uniform stock: ${item.replace('_', ' ')} ${size} has ${have}. Add stock in Uniform Inventory first.`, code: 'UNIFORM_SHORT' }; }
   }
   const mine = "EXISTS(SELECT 1 FROM uniform_requests WHERE id=? AND status='given' AND decided_at=?)";
+  if (!lines.length) return { error: 'Nothing to deliver.' };
   const stmts = [["UPDATE uniform_requests SET status='given',free=?,employee_seen=0,approved_at=COALESCE(approved_at,?),manager_note=COALESCE(?,manager_note),decided_at=?,decided_by=? WHERE id=? AND status IN ('pending','approved')", free ? 1 : 0, now, note || null, now, managerId, id]];
   for (const [k, q] of need) {
     const [item, size] = k.split('|');
@@ -284,7 +335,7 @@ async function employeeSide(req, res, emp) {
     if (u.searchParams.get('count')) {
       const a = await sql`SELECT count(*) AS n FROM supply_requests WHERE employee_id=${emp.id} AND employee_seen=0`;
       const c = await sql`SELECT count(*) AS n FROM uniform_requests WHERE employee_id=${emp.id} AND employee_seen=0`;
-      return json(res, 200, { supplies: a[0].n, uniforms: c[0].n, chat: await employeeUnread(emp.id), vacation: await unseenVacationAnswers(emp.id) });
+      return json(res, 200, { supplies: a[0].n, uniforms: c[0].n, chat: await employeeUnread(emp.id), vacation: await unseenVacationAnswers(emp.id), bonus: await unseenBonusAnswers(emp.id) });
     }
     if (u.searchParams.get('vacation')) {
       const year = new Date().getUTCFullYear();
@@ -308,11 +359,12 @@ async function employeeSide(req, res, emp) {
       const freeLeft = Object.fromEntries(UNIFORM_ITEMS.map(k => [k, Math.max(0, rules.limits[k] - used[k])]));
       return json(res, 200, { items: UNIFORM_ITEMS, sizes: UNIFORM_SIZES, prices: await uniformPrices(), freePeriod: rules.period, freeLimits: rules.limits, freeLeft, requests: await withUniformLines(ur) });
     }
-    const items = await sql`SELECT id,name,category,unit FROM supply_items WHERE active=1 AND deleted_at IS NULL ORDER BY category,name`;
+    const items = await sql`SELECT id,name,category,unit,returnable FROM supply_items WHERE active=1 AND deleted_at IS NULL ORDER BY category,name`;
     const requests = await sql`SELECT id,status,note,manager_note,created_at,decided_at,approved_at FROM supply_requests WHERE employee_id=${emp.id} ORDER BY created_at DESC LIMIT 30`;
     const out = await withLines(requests);
     out.forEach(r => r.lines.forEach(l => { delete l.on_shelf; }));
-    return json(res, 200, { items, requests: out });
+    const holding = await sql`SELECT item_name,SUM(qty-returned_qty) AS qty,MIN(delivered_at) AS since FROM supply_assignments WHERE employee_id=${emp.id} AND status='assigned' GROUP BY item_name ORDER BY item_name`;
+    return json(res, 200, { items, requests: out, holding });
   }
   if (!requireSameOrigin(req, res)) return;
   if (req.method === 'POST' && b.action === 'request') {
@@ -396,7 +448,7 @@ async function managerSide(req, res, manager) {
       const latest = await sql`SELECT r.id,e.name AS employee_name FROM supply_requests r JOIN employees e ON e.id=r.employee_id WHERE r.status='pending' ORDER BY r.created_at DESC LIMIT 1`;
       const up = await sql`SELECT count(*) AS n FROM uniform_requests WHERE status='pending'`;
       const ulatest = await sql`SELECT r.id,e.name AS employee_name FROM uniform_requests r JOIN employees e ON e.id=r.employee_id WHERE r.status='pending' ORDER BY r.created_at DESC LIMIT 1`;
-      return json(res, 200, { pending: pending[0].n, latest: latest[0] || null, uniformPending: up[0].n, uniformLatest: ulatest[0] || null, low: await lowItems(), ...(await managerUnread()), vacationRequests: await pendingVacationRequests(), recordChanges: await pendingRecordChanges() });
+      return json(res, 200, { pending: pending[0].n, latest: latest[0] || null, uniformPending: up[0].n, uniformLatest: ulatest[0] || null, low: await allLow(), ...(await managerUnread()), vacationRequests: await pendingVacationRequests(), recordChanges: await pendingRecordChanges(), bonusRequests: await pendingBonusRequests(), reminders: await managerReminders().catch(() => null) });
     }
     if (u.searchParams.get('uniforms')) {
       const rg = k => {
@@ -423,7 +475,8 @@ async function managerSide(req, res, manager) {
       moves.forEach(r => { const c = cell(r.item, r.size); c.added = r.added || 0; c.removed = r.removed || 0; });
       const ulog = await sql`SELECT l.id,l.item,l.size,l.change,l.qty_after,l.reason,l.created_at,e.name AS employee_name FROM uniform_stock_log l LEFT JOIN employees e ON e.id=l.employee_id WHERE l.created_at>=${is} AND l.created_at<${ie} ORDER BY l.created_at DESC,l.id DESC LIMIT 500`;
       const rules = await freeRules();
-      return json(res, 200, { items: UNIFORM_ITEMS, sizes: UNIFORM_SIZES, prices: await uniformPrices(), freePeriod: rules.period, freeLimits: rules.limits, requests: await withUniformLines(ur),
+      const lastUpdated = Object.fromEntries((await sql`SELECT item,MAX(created_at) AS at FROM uniform_stock_log WHERE reason IN ('Count set by manager','Stock received') GROUP BY item`).map(r => [r.item, r.at]));
+      return json(res, 200, { items: UNIFORM_ITEMS, sizes: UNIFORM_SIZES, prices: await uniformPrices(), freePeriod: rules.period, freeLimits: rules.limits, stockRules: await uniformStockRules(), lastUpdated, low: await uniformLow(), requests: await withUniformLines(ur),
         inventory: inv, inventoryLog: ulog, freeGiven: await withUniformLines(await del(fs, fe, 1)), bought: await withUniformLines(await del(bs, be, 0)) });
     }
     if (u.searchParams.get('deductions')) {
@@ -454,7 +507,7 @@ async function managerSide(req, res, manager) {
       const people = new Map();
       for (const a of asked) people.set(String(a.employee_id), { employee_id: String(a.employee_id), name: a.name, requests: a.requests, asked: a.asked || 0, given: 0 });
       for (const g of given) { const k = String(g.employee_id); if (!people.has(k)) people.set(k, { employee_id: k, name: g.name, requests: 0, asked: 0, given: 0 }); people.get(k).given = g.given || 0; }
-      return json(res, 200, { usage: [...people.values()].sort((a, b) => b.given - a.given || b.asked - a.asked || String(a.name).localeCompare(String(b.name))) });
+      return json(res, 200, { usage: [...people.values()].sort((a, b) => b.given - a.given || b.asked - a.asked || String(a.name).localeCompare(String(b.name))), average_line: await settingNumber('supply_usage_avg_line', 30) });
     }
     // Date ranges: open requests (requested/approved) always show; the rest by
     // date sent. Stock shows each item's amount at the start and end of the range.
@@ -465,7 +518,11 @@ async function managerSide(req, res, manager) {
       return [s0, e0];
     };
     const [rs, re] = rng('req', 31), [ss, se] = rng('stock', 31), [ls, le] = rng('log', 31);
-    const items = await sql`SELECT i.id,i.name,i.category,i.unit,i.quantity,i.low_at,i.full_qty,i.stock_mode,i.active,i.updated_at,
+    if (u.searchParams.get('catalogPreview')) {
+      const p = catalogPlan(await sql`SELECT id,name,category,returnable FROM supply_items WHERE deleted_at IS NULL`);
+      return json(res, 200, { add: p.add.length, recat: p.recat.length, addNames: p.add.slice(0, 400).map(a => `${a.category} › ${a.name}`), recatList: p.recat });
+    }
+    const items = await sql`SELECT i.id,i.name,i.category,i.unit,i.quantity,i.low_at,i.full_qty,i.stock_mode,i.returnable,i.active,i.updated_at,
         (SELECT g.quantity_after FROM supply_stock_log g WHERE g.item_id=i.id AND g.created_at<${ss} ORDER BY g.created_at DESC,g.id DESC LIMIT 1) AS begin_qty,
         (SELECT g.quantity_after FROM supply_stock_log g WHERE g.item_id=i.id AND g.created_at<${se} ORDER BY g.created_at DESC,g.id DESC LIMIT 1) AS end_qty,
         (SELECT COALESCE(sum(g.change),0) FROM supply_stock_log g WHERE g.item_id=i.id AND g.created_at>=${ss} AND g.created_at<${se} AND g.change>0) AS added,
@@ -478,7 +535,11 @@ async function managerSide(req, res, manager) {
     const log = await sql`SELECT g.id,g.item_name,g.change,g.quantity_after,g.reason,g.request_id,g.created_at,e.name AS employee_name FROM supply_stock_log g LEFT JOIN employees e ON e.id=g.employee_id
       WHERE g.created_at>=${ls} AND g.created_at<${le} ORDER BY g.created_at DESC, g.id DESC LIMIT 1000`;
     const approvedN = await sql`SELECT count(*) AS n FROM supply_requests WHERE status='approved'`;
-    return json(res, 200, { items, requests: await withLines(requests), log, pending: pending[0].n, approved: approvedN[0].n, low: await lowItems() });
+    const withL = await withLines(requests);
+    await addHistory(withL);
+    const assignments = await sql`SELECT a.*,e.name AS employee_name,e.employment_status FROM supply_assignments a JOIN employees e ON e.id=a.employee_id
+      WHERE a.status='assigned' OR a.returned_at>=${new Date(Date.now() - 400 * 86400000).toISOString()} ORDER BY a.delivered_at DESC LIMIT 1000`;
+    return json(res, 200, { items, requests: withL, log, pending: pending[0].n, approved: approvedN[0].n, low: await allLow(), assignments });
   }
   if (!requireSameOrigin(req, res)) return;
 
@@ -496,6 +557,7 @@ async function managerSide(req, res, manager) {
     const quantity = demand ? 0 : b.quantity === undefined && old ? old.quantity : wholeNumber(b.quantity ?? 0, 0, MAX_QTY);
     const lowAt = demand ? 0 : b.low_at === undefined && old ? old.low_at : wholeNumber(b.low_at ?? 0, 0, MAX_QTY);
     const active = b.active === undefined ? (old ? !!old.active : true) : !!b.active;
+    const returnable = b.returnable === undefined ? (old ? Number(old.returnable || 0) : 0) : (b.returnable ? 1 : 0);
     // Full stock = 100%. Left blank, it follows the quantity entered.
     let fullQty = demand ? 0 : b.full_qty === undefined || b.full_qty === '' || b.full_qty === null ? (old && old.full_qty ? old.full_qty : quantity) : wholeNumber(b.full_qty, 0, MAX_QTY);
     if (fullQty === null) return json(res, 400, { error: 'Full stock must be a whole number, 0 or more.' });
@@ -506,12 +568,12 @@ async function managerSide(req, res, manager) {
     const now = nowIso();
     try {
       let row;
-      if (isNew) row = (await sql`INSERT INTO supply_items(name,category,unit,quantity,low_at,full_qty,stock_mode,active,created_at,updated_at) VALUES(${name},${category},${unit},${quantity},${lowAt},${fullQty},${stockMode},${active},${now},${now}) RETURNING id`)[0];
-      else await sql`UPDATE supply_items SET name=${name},category=${category},unit=${unit},quantity=${quantity},low_at=${lowAt},full_qty=${fullQty},stock_mode=${stockMode},active=${active},updated_at=${now} WHERE id=${id}`;
+      if (isNew) row = (await sql`INSERT INTO supply_items(name,category,unit,quantity,low_at,full_qty,stock_mode,returnable,active,created_at,updated_at) VALUES(${name},${category},${unit},${quantity},${lowAt},${fullQty},${stockMode},${returnable},${active},${now},${now}) RETURNING id`)[0];
+      else await sql`UPDATE supply_items SET name=${name},category=${category},unit=${unit},quantity=${quantity},low_at=${lowAt},full_qty=${fullQty},stock_mode=${stockMode},returnable=${returnable},active=${active},updated_at=${now} WHERE id=${id}`;
       const itemId = isNew ? Number(row.id) : id;
       const change = quantity - (old ? old.quantity : 0);
       if (change !== 0) await sql`INSERT INTO supply_stock_log(item_id,item_name,change,quantity_after,reason,created_at) VALUES(${itemId},${name},${change},${quantity},${isNew ? 'Starting quantity' : demand ? 'Changed to On demand' : 'Quantity set by manager'},${now})`;
-      await audit('manager', manager.id, isNew ? 'supply_item_created' : 'supply_item_updated', { item_id: itemId, name, quantity, change, active, stock_mode: stockMode });
+      await audit('manager', manager.id, isNew ? 'supply_item_created' : 'supply_item_updated', { item_id: itemId, name, quantity, change, active, stock_mode: stockMode, returnable });
       return json(res, 200, { ok: true, id: itemId });
     } catch (e) {
       if (e.code === '23505') return json(res, 400, { error: 'An item with this name already exists.' });
@@ -568,6 +630,32 @@ async function managerSide(req, res, manager) {
     await audit('manager', manager.id, 'uniform_stock_set', { item: b.item, size: b.size, qty: next });
     return json(res, 200, { ok: true });
   }
+  if (req.method === 'POST' && b.action === 'uniform_stock_bulk') { // one window: every size of an item at once
+    if (!UNIFORM_ITEMS.includes(b.item)) return json(res, 400, { error: 'Choose an item.' });
+    const sizes = b.sizes || {}, add = !!b.add, now = nowIso(), stmts = [], changes = {};
+    const cur = new Map((await sql`SELECT size,qty FROM uniform_stock WHERE item=${b.item}`).map(r => [r.size, Number(r.qty)]));
+    for (const z of UNIFORM_SIZES) {
+      if (sizes[z] === undefined || sizes[z] === '') continue;
+      const n = wholeNumber(sizes[z], 0, 100000); if (n === null) return json(res, 400, { error: `Enter a whole number for ${z}.` });
+      const was = cur.get(z) || 0, next = add ? was + n : n;
+      if (next === was) continue;
+      changes[z] = next;
+      stmts.push(['INSERT INTO uniform_stock(item,size,qty,updated_at) VALUES(?,?,?,?) ON CONFLICT(item,size) DO UPDATE SET qty=excluded.qty,updated_at=excluded.updated_at', b.item, z, next, now]);
+      stmts.push(['INSERT INTO uniform_stock_log(item,size,change,qty_after,reason,created_at) VALUES(?,?,?,?,?,?)', b.item, z, next - was, next, add ? 'Stock received' : 'Count set by manager', now]);
+    }
+    if (stmts.length) await sqlBatch(stmts);
+    await audit('manager', manager.id, 'uniform_stock_bulk', { item: b.item, add, changes });
+    return json(res, 200, { ok: true, changed: Object.keys(changes).length });
+  }
+  if (req.method === 'POST' && b.action === 'uniform_stock_rule') { // minimum to keep, or On demand
+    if (!UNIFORM_ITEMS.includes(b.item)) return json(res, 400, { error: 'Choose an item.' });
+    const mode = b.mode === 'demand' ? 'demand' : 'min', min = mode === 'demand' ? 0 : wholeNumber(b.min ?? 0, 0, 100000);
+    if (min === null) return json(res, 400, { error: 'Enter a whole number, 0 or more.' });
+    const now = nowIso(), up = 'INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at';
+    await sqlBatch([[up, 'uniform_mode_' + b.item, mode, now], [up, 'uniform_min_' + b.item, String(min), now]]);
+    await audit('manager', manager.id, 'uniform_stock_rule', { item: b.item, mode, min });
+    return json(res, 200, { ok: true });
+  }
   if (req.method === 'POST' && b.action === 'uniform_give') {
     // Hand out a uniform without a request: free from the company, or charged.
     const empId = wholeNumber(b.employeeId, 1, Number.MAX_SAFE_INTEGER); if (!empId) return json(res, 400, { error: 'Choose an employee.' });
@@ -590,6 +678,20 @@ async function managerSide(req, res, manager) {
     if (!['approved', 'given', 'rejected'].includes(b.decision)) return json(res, 400, { error: 'Choose Approve, Delivered or Reject.' });
     const note = cleanText(b.note, 300); if (note === null) return json(res, 400, { error: 'The note must be 300 characters or fewer.' });
     const now = nowIso();
+    // The manager can change how many of each item before approving or delivering.
+    if (Array.isArray(b.lines) && b.decision !== 'rejected') {
+      const cur = (await uniformLines([id])).get(id) || [], stmts = [], changed = [];
+      const st = (await sql`SELECT status FROM uniform_requests WHERE id=${id}`)[0]?.status;
+      if (!['pending', 'approved'].includes(st)) return json(res, 400, { error: 'This request has already been handled.' });
+      for (const l of b.lines) {
+        const row = cur.find(c => Number(c.id) === Number(l.id)); if (!row) continue;
+        const q = wholeNumber(l.qty, 0, 50); if (q === null) return json(res, 400, { error: 'Quantities must be whole numbers from 0 to 50.' });
+        if (q !== Number(row.qty)) { changed.push({ item: row.item, size: row.size, from: Number(row.qty), to: q }); stmts.push(q === 0 ? ['DELETE FROM uniform_request_lines WHERE id=?', row.id] : ['UPDATE uniform_request_lines SET qty=? WHERE id=?', q, row.id]); }
+      }
+      const left = cur.filter(c => { const l = b.lines.find(x => Number(x.id) === Number(c.id)); return l ? Number(l.qty) > 0 : true; });
+      if (!left.length) return json(res, 400, { error: 'Keep at least one item, or reject the request.' });
+      if (stmts.length) { await sqlBatch(stmts); await audit('manager', manager.id, 'uniform_request_qty_changed', { request_id: id, changed }); }
+    }
     if (b.decision !== 'given') {
       const rows = b.decision === 'approved'
         ? await sql`UPDATE uniform_requests SET status='approved',employee_seen=0,approved_at=${now},manager_note=COALESCE(${note || null},manager_note) WHERE id=${id} AND status='pending' RETURNING id`
@@ -607,6 +709,47 @@ async function managerSide(req, res, manager) {
     if (out) return json(res, 400, out);
     await audit('manager', manager.id, 'uniform_request_given', { request_id: id, free });
     return json(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && b.action === 'return') { // company property coming back (or not)
+    const id = wholeNumber(b.id, 1, Number.MAX_SAFE_INTEGER); if (!id) return json(res, 400, { error: 'Choose the item.' });
+    const a = (await sql`SELECT * FROM supply_assignments WHERE id=${id}`)[0];
+    if (!a) return json(res, 404, { error: 'Not found.' });
+    const STATUSES = ['returned_good', 'returned_damaged', 'lost', 'not_returned', 'retired', 'transferred', 'assigned'];
+    if (!STATUSES.includes(b.status)) return json(res, 400, { error: 'Choose what happened to the item.' });
+    const left = Number(a.qty) - Number(a.returned_qty);
+    const q = b.status === 'assigned' ? 0 : wholeNumber(b.qty ?? left, 1, left);
+    if (b.status !== 'assigned' && q === null) return json(res, 400, { error: `Enter how many, 1 to ${left}.` });
+    const note = cleanText(b.note, 300); if (note === null) return json(res, 400, { error: 'The note must be 300 characters or fewer.' });
+    const now = nowIso(), stmts = [];
+    if (b.status === 'assigned') stmts.push(['UPDATE supply_assignments SET status=\'assigned\',returned_qty=0,returned_at=NULL,return_note=?,updated_by=? WHERE id=?', note || null, manager.id, id]);
+    else if (q < left) { // part of it: split the row, the rest stays assigned
+      stmts.push(['UPDATE supply_assignments SET qty=qty-? WHERE id=?', q, id]);
+      stmts.push(['INSERT INTO supply_assignments(employee_id,item_id,item_name,request_id,qty,delivered_at,status,returned_qty,returned_at,return_note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)', a.employee_id, a.item_id, a.item_name, a.request_id, q, a.delivered_at, b.status, q, now, note || null, manager.id]);
+    } else stmts.push(['UPDATE supply_assignments SET status=?,returned_qty=?,returned_at=?,return_note=?,updated_by=? WHERE id=?', b.status, Number(a.returned_qty) + q, now, note || null, manager.id, id]);
+    // Good returns go back on the shelf.
+    if (b.status === 'returned_good' && a.item_id) {
+      stmts.push(['UPDATE supply_items SET quantity=quantity+?,updated_at=? WHERE id=? AND stock_mode<>\'demand\' AND deleted_at IS NULL', q, now, a.item_id]);
+      stmts.push(['INSERT INTO supply_stock_log(item_id,item_name,change,quantity_after,reason,employee_id,created_at) SELECT id,name,?,quantity,?,?,? FROM supply_items WHERE id=? AND stock_mode<>\'demand\' AND deleted_at IS NULL', q, 'Returned by employee', a.employee_id, now, a.item_id]);
+    }
+    await sqlBatch(stmts);
+    await audit('manager', manager.id, 'supply_return_recorded', { assignment: id, employee_id: a.employee_id, item: a.item_name, qty: q, status: b.status, note });
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && b.action === 'usage_avg') {
+    const v = Number(b.value);
+    if (!Number.isFinite(v) || v < 0 || v > 100000) return json(res, 400, { error: 'Enter a number, 0 or more.' });
+    await sql`INSERT INTO app_settings(key,value,updated_at) VALUES('supply_usage_avg_line',${String(v)},${nowIso()}) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`;
+    await audit('manager', manager.id, 'supply_usage_avg_set', { value: v });
+    return json(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && b.action === 'catalog_apply') { // organize with the recommended list
+    const existing = await sql`SELECT id,name,category,returnable FROM supply_items WHERE deleted_at IS NULL`;
+    const p = catalogPlan(existing), now = nowIso(), stmts = [];
+    for (const r of p.recat) stmts.push(['UPDATE supply_items SET category=?,returnable=?,updated_at=? WHERE id=?', r.to, r.returnable, now, r.id]);
+    for (const r of p.add) stmts.push(['INSERT OR IGNORE INTO supply_items(name,category,unit,quantity,low_at,full_qty,stock_mode,returnable,active,created_at,updated_at) VALUES(?,?,?,0,0,0,\'min\',?,1,?,?)', r.name, r.category, r.unit, r.returnable, now, now]);
+    for (let i = 0; i < stmts.length; i += 80) await sqlBatch(stmts.slice(i, i + 80));
+    await audit('manager', manager.id, 'supply_catalog_organized', { added: p.add.length, moved: p.recat.length });
+    return json(res, 200, { ok: true, added: p.add.length, moved: p.recat.length });
   }
   if (req.method === 'POST' && b.action === 'decide') {
     const id = wholeNumber(b.id, 1, Number.MAX_SAFE_INTEGER); if (!id) return json(res, 400, { error: 'Request id required.' });
@@ -661,6 +804,7 @@ async function managerSide(req, res, manager) {
         stmts.push([`INSERT INTO supply_stock_log(item_id,item_name,change,quantity_after,reason,request_id,employee_id,created_at) SELECT id,name,?,quantity,?,?,?,? FROM supply_items WHERE id=? AND ${mine}`, -p.q, 'Delivered to employee', id, request.employee_id, now, p.item_id, id, now]);
       }
     }
+    for (const p of plan) if (p.q > 0 && Number(p.returnable)) stmts.push([`INSERT INTO supply_assignments(employee_id,item_id,item_name,request_id,qty,delivered_at,status) SELECT ?,?,?,?,?,?,'assigned' WHERE ${mine}`, request.employee_id, p.item_id, p.item_name, id, p.q, now, id, now]);
     for (const c of customPlan) stmts.push([`UPDATE supply_custom_lines SET qty_given=? WHERE id=? AND ${mine}`, c.q, c.id, id, now]);
     let out;
     try { out = await sqlBatch(stmts); }

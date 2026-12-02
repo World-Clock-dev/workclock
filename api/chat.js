@@ -81,6 +81,13 @@ async function messagesFor(employeeId, after, viewerIsManager) {
   return rows;
 }
 
+/* The newest message from the viewer that the other side has read: every
+   earlier one of theirs is read too, so the page can show the blue ticks. */
+async function seenUpto(employeeId, viewerIsManager) {
+  const r = (await sql`SELECT MAX(id) AS id FROM chat_messages WHERE employee_id=${employeeId} AND from_manager=${viewerIsManager ? 1 : 0} AND seen_at IS NOT NULL`)[0];
+  return Number(r?.id || 0);
+}
+
 export default async function handler(req, res) {
   try {
     await ensureChat();
@@ -102,7 +109,7 @@ export default async function handler(req, res) {
       const after = num(u.searchParams.get('after'));
       if (!manager) {
         const messages = await messagesFor(emp.id, after, false);
-        return json(res, 200, { messages });
+        return json(res, 200, { messages, seen_upto: await seenUpto(emp.id, false) });
       }
       if (u.searchParams.get('threads')) {
         const rows = await sql`SELECT e.id AS employee_id,e.name,e.title,e.employment_status,t.last_id,t.last_at,t.last_text,t.last_from_manager,COALESCE(t.mgr_unread,0) AS unread
@@ -114,7 +121,7 @@ export default async function handler(req, res) {
       const empId = num(u.searchParams.get('employeeId'));
       if (!empId) return json(res, 400, { error: 'Choose a painter.' });
       const messages = await messagesFor(empId, after, true);
-      return json(res, 200, { messages });
+      return json(res, 200, { messages, seen_upto: await seenUpto(empId, true) });
     }
 
     if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });

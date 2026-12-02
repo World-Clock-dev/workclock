@@ -2,44 +2,51 @@ import { sql, sqlBatch, json, getManager, getEmployeeSession, requireSameOrigin,
 import { effectiveShiftPay } from './_time.js';
 import { rateBook, rateOn } from './_wages.js';
 
-/* Performance and rewards, following "FreshCoat Performance Tab - Developer
-   specification" (the owner's PDF). Scores run 0-100:
+/* Performance and bonus, owner's rules of December 2026. Scores run 0-100.
+   Days are Monday-Friday of the calendar month; weekends are not scored.
 
-   Rule 1  Manager rating      30  manual, one score 0-30 per painter per WEEK (+ comment)
-   Rule 2  Punctuality         15  automatic, Monday-Friday. First clock-in 7:55-8:05 am
-                                   (or earlier: the owner chose early = on time) = full day;
-                                   later = half. Week = 15 x average daily credit.
-                                   Approved day exceptions get full credit. Weekends excluded.
-   Rule 3  Weekly hours        15  automatic, Monday-Sunday paid hours, table below.
-                                   An approved exception gives full credit.
-   Rule 4  Absence w/o notice  20  manual, monthly code: 0 = 20, 1 = 0 (+ incident log)
-   Rule 5  Complaints/touch-ups 20 manual, monthly code: 0 = 20, 1 = 5, 2 = 0 (+ incident log)
+   Manager evaluation   25  one score per month, 0-25. 18 until the manager changes it.
+   On-time clock-in     20  per day, first clock-in: before 7:50 = 0, 7:50-7:55 = half,
+                            7:55-8:10 = full, 8:10-8:15 = half, after 8:15 = 0.
+   Daily paid hours     20  per day: 7.70-8.15 h = full, 7.20-7.70 or 8.15-8.30 = half,
+                            anything else = 0.
+   Clock-out location    5  per day: a clock-out outside the allowed radius = 0, else full.
+   Absent w/o notice    10  monthly: 10, or 0 when there was a no-show / absence without notice.
+   Complaints/touch-ups 20  monthly: 0 = 20, 1 (complaint OR touch-up) = 5, 2 (both) = 0.
 
-   Weekly subtotal = Rules 1-3 (max 60). Monthly score = average weekly
-   subtotal + Rule 4 + Rule 5. A week belongs to the month of its Thursday
-   (so a week split by a month end goes where most of its weekdays are).
-   Weeks with no work are left out; a month with no work is not scored.
-   Missing manual inputs are "pending", never zero; the month is final only
-   when everything is entered, and the manager then finalizes it.
+   Each per-day rule = weight x the average day credit (full 1, half 0.5, zero 0) over
+   the days that count. A day counts when the painter clocked in, or when the manager
+   marked it: No show / Absent / Unpaid leave = 0 for that day, Paid / Approved leave =
+   full. A weekday with no clock-in and no mark is left out (the manager is reminded
+   to mark it). Marks never change pay or hours.
 
-   Bonus hours = 1.5 x score / 100 (max 18 a year); bonus pay = bonus hours x
-   the painter's hourly rate. Vacation from the week of 2026-11-30:
-   0.77 x min(hours/40, 1) x weekly performance / 100, weekly performance =
-   that week's subtotal + the month's Rule 4 + Rule 5; at most 40 h a year. */
+   Bonus: each counted day from 2026-11-30 earns (0.65 / 5) h x that day's performance
+   x the painter's hourly rate that day, so a full week at 100% = 0.65 h, about 2.6 h a
+   month. A day's performance = its clock-in, hours and location credit + the month's
+   evaluation, absence and quality points; a zero-marked day earns nothing. The 0.65 is
+   a manager setting. Painters can request their bonus every 3 months. */
 
 export const RULES = {
-  ratingMax: 30, punctMax: 15, hoursMax: 15, absenceMax: 20, qualityMax: 20,
-  windowFrom: '07:55', windowTo: '08:05', earlyIsFull: true,
-  bonusPerMonth: 1.5, bonusYearMax: 18, vacationWeekly: 0.77, vacationYearMax: 40,
-  vacationFrom: '2026-11-30'
+  evalMax: 25, evalDefault: 18, punctMax: 20, hoursMax: 20, locMax: 5, absenceMax: 10, qualityMax: 20,
+  bonusFrom: '2026-11-30', bonusPerWeekDefault: 0.65, requestEveryMonths: 3
 };
-export const HOURS_TABLE = [ // [above-or-equal, score] checked top-down (hours rounded to 0.01)
-  [45.01, 0], [43.01, 10], [41.01, 14], [39, 15], [38, 14], [36, 10], [34, 8], [32, 6], [30, 4], [25, 2], [0, 0]
-];
-export const hoursScore = h => { const x = Math.round(h * 100) / 100; for (const [min, s] of HOURS_TABLE) if (x >= min) return s; return 0; };
-export const absencePoints = c => c == null ? null : Number(c) === 0 ? 20 : 0;
-export const qualityPoints = c => c == null ? null : Number(c) === 0 ? 20 : Number(c) === 1 ? 5 : 0;
-export const classify = s => s == null ? null : s >= 90 ? 'Excellent' : s >= 80 ? 'Very good' : s >= 70 ? 'Good' : s >= 60 ? 'Needs improvement' : 'Poor performance';
+export const MARKS = {
+  no_show: { credit: 0, label: 'No show (absent without notice)', absence: true },
+  absent: { credit: 0, label: 'Absent (with notice)' },
+  unpaid: { credit: 0, label: 'Unpaid leave' },
+  paid: { credit: 1, label: 'Paid leave' },
+  approved: { credit: 1, label: 'Approved leave' }
+};
+export const clockCredit = m => m < 470 ? 0 : m < 475 ? 0.5 : m <= 490 ? 1 : m <= 495 ? 0.5 : 0;
+export const hoursCredit = h => {
+  const x = Math.round(h * 100) / 100;
+  if (x >= 7.7 && x <= 8.15) return 1;
+  if ((x >= 7.2 && x < 7.7) || (x > 8.15 && x <= 8.3)) return 0.5;
+  return 0;
+};
+export const absencePoints = c => Number(c) === 0 ? 10 : 0;
+export const qualityPoints = c => Number(c) === 0 ? 20 : Number(c) === 1 ? 5 : 0;
+export const classify = s => s == null ? null : s >= 90 ? 'Excellent' : s >= 80 ? 'Good' : s >= 70 ? 'Average' : s >= 60 ? 'Needs improvement' : 'Poor performance';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS performance_inputs (
@@ -54,27 +61,34 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS performance_day_exceptions (
      employee_id INTEGER NOT NULL REFERENCES employees(id), day TEXT NOT NULL, reason TEXT NOT NULL,
      created_at TEXT NOT NULL, created_by INTEGER, PRIMARY KEY (employee_id, day))`,
+  `CREATE TABLE IF NOT EXISTS performance_day_marks (
+     employee_id INTEGER NOT NULL REFERENCES employees(id), day TEXT NOT NULL, mark TEXT NOT NULL, note TEXT,
+     created_at TEXT NOT NULL, created_by INTEGER, PRIMARY KEY (employee_id, day))`,
   `CREATE TABLE IF NOT EXISTS performance_incidents (
      id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id INTEGER NOT NULL REFERENCES employees(id),
      date TEXT NOT NULL, kind TEXT NOT NULL, project TEXT, reason TEXT, excused INTEGER NOT NULL DEFAULT 0,
      created_at TEXT NOT NULL, created_by INTEGER)`,
   `CREATE INDEX IF NOT EXISTS performance_incidents_emp ON performance_incidents(employee_id, date)`,
-  `CREATE TABLE IF NOT EXISTS vacation_accrual (
-     employee_id INTEGER NOT NULL REFERENCES employees(id), week_start TEXT NOT NULL,
-     hours REAL NOT NULL, score REAL, finalized_at TEXT NOT NULL,
-     PRIMARY KEY (employee_id, week_start))`
+  `CREATE TABLE IF NOT EXISTS bonus_requests (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id INTEGER NOT NULL REFERENCES employees(id),
+     period_from TEXT NOT NULL, period_to TEXT NOT NULL, hours REAL NOT NULL, amount REAL NOT NULL,
+     approved_amount REAL, status TEXT NOT NULL DEFAULT 'pending', note TEXT, manager_note TEXT,
+     created_at TEXT NOT NULL, decided_at TEXT, decided_by INTEGER, seen_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS bonus_requests_emp ON bonus_requests(employee_id, created_at)`
 ];
 let ready = false;
 export async function ensurePerformance() {
   if (ready) return;
   await sqlBatch(SCHEMA.map(s => [s]));
   const cols = (await sql`SELECT name FROM pragma_table_info('performance_inputs')`).map(c => c.name);
-  for (const [c, d] of [['absences', 'INTEGER'], ['absence_code', 'INTEGER'], ['quality_code', 'INTEGER'], ['finalized_at', 'TEXT'], ['finalized_by', 'INTEGER'], ['final_score', 'REAL']])
+  for (const [c, d] of [['absences', 'INTEGER'], ['absence_code', 'INTEGER'], ['quality_code', 'INTEGER'], ['finalized_at', 'TEXT'], ['finalized_by', 'INTEGER'], ['final_score', 'REAL'], ['eval_score', 'REAL'], ['eval_comment', 'TEXT']])
     if (!cols.includes(c)) await sql([`ALTER TABLE performance_inputs ADD COLUMN ${c} ${d}`]);
+  const xc = (await sql`SELECT name FROM pragma_table_info('performance_day_exceptions')`).map(c => c.name);
+  for (const c of ['punct_credit', 'hours_credit', 'loc_credit']) if (!xc.includes(c)) await sql([`ALTER TABLE performance_day_exceptions ADD COLUMN ${c} REAL`]);
   ready = true;
 }
 
-async function timeZone() {
+export async function companyTz() {
   const r = (await sql`SELECT value FROM app_settings WHERE key='company_timezone'`)[0];
   return r?.value || 'America/New_York';
 }
@@ -82,195 +96,223 @@ function parts(iso, tz) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(iso)).map(x => [x.type, x.value]));
   return { date: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
 }
+export const localNow = tz => parts(new Date().toISOString(), tz);
 const pad = n => String(n).padStart(2, '0');
 const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const mondayOf = d => { const x = new Date(d + 'T00:00:00Z'); return addDays(d, -((x.getUTCDay() + 6) % 7)); };
-export const weekMonth = monday => addDays(monday, 3).slice(0, 7); // the month of the week's Thursday
-const toMin = s => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+const weekday = d => new Date(d + 'T00:00:00Z').getUTCDay(); // 0 Sun ... 6 Sat
 const r2 = v => v == null ? null : Math.round(v * 100) / 100;
+const r3 = v => v == null ? null : Math.round(v * 1000) / 1000;
 const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+export function addMonths(month, n) { const [y, m] = month.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`; }
+const monthEnd = month => addDays(`${addMonths(month, 1)}-01`, -1);
+export const bonusPerWeek = () => settingNumber('bonus_hours_per_week', RULES.bonusPerWeekDefault);
 
-/* Mondays of the weeks that belong to a month. */
-function weeksOfMonth(month) {
-  const [y, m] = month.split('-').map(Number);
-  let d = mondayOf(`${y}-${pad(m)}-01`); const out = [];
-  for (let i = 0; i < 7; i++, d = addDays(d, 7)) if (weekMonth(d) === month) out.push(d);
-  return out;
-}
-
-/* Scores for one month 'YYYY-MM' for every painter, or one. */
+/* Scores for one month 'YYYY-MM' for every employee, or one. */
 export async function monthScores(month, onlyId) {
   await ensurePerformance();
-  const tz = await timeZone(), minimum = await settingNumber('project_completed_min_paid_hours', 8);
-  const weeks = weeksOfMonth(month);
-  const first = weeks[0], last = addDays(weeks[weeks.length - 1], 7);
-  const from = new Date(Date.parse(first + 'T00:00:00Z') - 86400000).toISOString(), to = new Date(Date.parse(last + 'T00:00:00Z') + 86400000).toISOString();
+  const tz = await companyTz(), minimum = await settingNumber('project_completed_min_paid_hours', 8), perWeek = await bonusPerWeek();
+  const today = localNow(tz).date;
+  const first = `${month}-01`, last = monthEnd(month);
+  const days = []; for (let d = first; d <= last && d <= today; d = addDays(d, 1)) if (weekday(d) >= 1 && weekday(d) <= 5) days.push(d);
+  const from = new Date(Date.parse(first + 'T00:00:00Z') - 86400000).toISOString(), to = new Date(Date.parse(last + 'T00:00:00Z') + 2 * 86400000).toISOString();
   const emps = onlyId ? await sql`SELECT id,name,title,employment_status,hourly_wage FROM employees WHERE id=${onlyId}`
     : await sql`SELECT id,name,title,employment_status,hourly_wage FROM employees ORDER BY CASE employment_status WHEN 'active' THEN 0 WHEN 'vacation' THEN 1 ELSE 2 END, name`;
   const shifts = await sql`SELECT s.id,s.employee_id,s.clock_in,s.clock_out,s.clock_out_note,s.manager_review_status,s.manager_custom_paid_hours,
-      (SELECT mf.paid_hours FROM manager_force_clockouts mf WHERE mf.shift_id=s.id ORDER BY mf.created_at DESC LIMIT 1) AS manager_force_paid_hours
+      (SELECT mf.paid_hours FROM manager_force_clockouts mf WHERE mf.shift_id=s.id ORDER BY mf.created_at DESC LIMIT 1) AS manager_force_paid_hours,
+      (SELECT COUNT(*) FROM rejected_clock_outs r WHERE r.shift_id=s.id) AS outside
     FROM shifts s WHERE s.clock_in>=${from} AND s.clock_in<${to} ORDER BY s.clock_in`;
   const inputs = await sql`SELECT * FROM performance_inputs WHERE month=${month}`;
-  const weekly = await sql`SELECT * FROM performance_weekly WHERE week_start>=${first} AND week_start<${last}`;
-  const dayEx = await sql`SELECT * FROM performance_day_exceptions WHERE day>=${first} AND day<${last}`;
-  const sixFrom = `${addMonths(month, -5)}-01`, monthEnd = `${addMonths(month, 1)}-01`;
-  const incidents = await sql`SELECT * FROM performance_incidents WHERE date>=${sixFrom} AND date<${monthEnd} ORDER BY date`;
-  const accrued = await sql`SELECT employee_id,week_start,hours,finalized_at FROM vacation_accrual WHERE week_start>=${first} AND week_start<${last}`;
+  const dayEx = await sql`SELECT * FROM performance_day_exceptions WHERE day>=${first} AND day<=${last}`;
+  const sixFrom = `${addMonths(month, -5)}-01`;
+  const marks = await sql`SELECT * FROM performance_day_marks WHERE day>=${sixFrom} AND day<=${last}`;
+  const incidents = await sql`SELECT * FROM performance_incidents WHERE date>=${sixFrom} AND date<=${last} ORDER BY date`;
   const book = await rateBook();
   const inBy = new Map(inputs.map(i => [String(i.employee_id), i]));
-  const wkBy = new Map(weekly.map(w => [`${w.employee_id}|${w.week_start}`, w]));
   const exBy = new Map(dayEx.map(x => [`${x.employee_id}|${x.day}`, x]));
-  const accBy = new Map(accrued.map(a => [`${a.employee_id}|${a.week_start}`, a]));
-  const winFrom = toMin(RULES.windowFrom), winTo = toMin(RULES.windowTo);
+  const markBy = new Map(marks.map(x => [`${x.employee_id}|${x.day}`, x]));
   const out = [];
 
   for (const e of emps) {
     const mine = shifts.filter(s => String(s.employee_id) === String(e.id));
-    const firstIn = new Map(), hoursByWeek = new Map();
+    const byDay = new Map();
     for (const s of mine) {
       const p = parts(s.clock_in, tz);
-      if (!firstIn.has(p.date) || p.minutes < firstIn.get(p.date)) firstIn.set(p.date, p.minutes);
-      if (s.clock_out) { const wk = mondayOf(p.date); hoursByWeek.set(wk, (hoursByWeek.get(wk) || 0) + effectiveShiftPay(s, minimum)); }
+      const o = byDay.get(p.date) || { first: null, hours: 0, open: false, outside: false };
+      if (o.first == null || p.minutes < o.first) o.first = p.minutes;
+      if (s.clock_out) o.hours += effectiveShiftPay(s, minimum); else o.open = true;
+      if (Number(s.outside) > 0) o.outside = true;
+      byDay.set(p.date, o);
     }
     const inp = inBy.get(String(e.id)) || {};
-    // Older months were entered as one monthly evaluation / counts: used when nothing newer exists.
-    const legacyRating = inp.evaluation == null ? null : Number(inp.evaluation);
-    const absenceCode = inp.absence_code != null ? Number(inp.absence_code) : inp.absences != null ? (Number(inp.absences) > 0 ? 1 : 0) : null;
-    const qualityCode = inp.quality_code != null ? Number(inp.quality_code) : inp.touchups != null ? Math.min(2, Number(inp.touchups)) : null;
-    const absPts = absencePoints(absenceCode), qualPts = qualityPoints(qualityCode);
-
-    const weekRows = [];
-    for (const wk of weeks) {
-      const days = [];
-      for (let i = 0; i < 5; i++) {
-        const d = addDays(wk, i);
-        if (!firstIn.has(d)) continue;
-        const mins = firstIn.get(d), ex = exBy.get(`${e.id}|${d}`);
-        const inWindow = mins >= winFrom && mins <= winTo, early = mins < winFrom;
-        const credit = ex ? 1 : (inWindow || (early && RULES.earlyIsFull)) ? 1 : 0.5;
-        days.push({ date: d, first_in: hm(mins), credit, exception: ex ? ex.reason : null, late: mins > winTo });
-      }
-      const hours = r2(hoursByWeek.get(wk) || 0);
-      const worked = days.length > 0 || hours > 0;
-      if (!worked) continue;
-      const w = wkBy.get(`${e.id}|${wk}`) || {};
-      const rating = w.rating != null ? Number(w.rating) : legacyRating;
-      const punct = days.length ? RULES.punctMax * days.reduce((a, x) => a + x.credit, 0) / days.length : null;
-      const hrsPts = w.hours_exception ? RULES.hoursMax : hoursScore(hours);
-      const pieces = [[rating, RULES.ratingMax], [punct, RULES.punctMax], [hrsPts, RULES.hoursMax]].filter(([v]) => v != null);
-      const earned = pieces.reduce((a, [v]) => a + v, 0), possible = pieces.reduce((a, [, m]) => a + m, 0);
-      // Out of 60. A week with no weekday clock-in has no punctuality part: the rest is scaled.
-      const sub60 = possible ? earned / possible * 60 : null;
-      weekRows.push({ week_start: wk, week_end: addDays(wk, 6), days, punct: r2(punct), hours, hours_points: hrsPts, hours_exception: w.hours_exception || null,
-        rating, rating_from_month: w.rating == null && legacyRating != null, comment: w.comment || '', subtotal: rating == null ? null : r2(sub60), provisional: r2(sub60), pending: rating == null });
-    }
-    const worked = weekRows.length > 0;
-    const rated = weekRows.filter(w => !w.pending);
-    const weeklyAvg = weekRows.length ? weekRows.reduce((a, w) => a + w.provisional, 0) / weekRows.length : null;
-    const missing = [];
-    if (weekRows.some(w => w.pending)) missing.push('rating');
-    if (absenceCode == null) missing.push('absence');
-    if (qualityCode == null) missing.push('quality');
-    const parts3 = [[weeklyAvg, 60], [absPts, RULES.absenceMax], [qualPts, RULES.qualityMax]].filter(([v]) => v != null);
-    const earned = parts3.reduce((a, [v]) => a + v, 0), possible = parts3.reduce((a, [, m]) => a + m, 0);
-    const complete = worked && !missing.length;
-    const total = !worked ? null : complete ? weeklyAvg + absPts + qualPts : possible ? earned / possible * 100 : null;
-    const monthEndDay = addDays(`${addMonths(month, 1)}-01`, -1);
-    const rate = rateOn(book, e.id, monthEndDay, e.hourly_wage);
-    const bonusHours = total == null ? null : RULES.bonusPerMonth * total / 100;
-
-    // Vacation per week (from the start date of the PDF formula).
-    const weekPerf = w => {
-      const p = [[w.provisional, 60], [absPts, 20], [qualPts, 20]].filter(([v]) => v != null);
-      const ea = p.reduce((a, [v]) => a + v, 0), po = p.reduce((a, [, m]) => a + m, 0);
-      return po ? (w.pending || absPts == null || qualPts == null ? ea / po * 100 : ea) : 0;
-    };
-    let vacMonth = 0, vacFinal = true;
-    for (const w of weekRows) {
-      if (w.week_start < RULES.vacationFrom) { w.vacation = null; continue; }
-      const acc = accBy.get(`${e.id}|${w.week_start}`);
-      const perf = weekPerf(w);
-      const hrs = acc ? Number(acc.hours) : RULES.vacationWeekly * Math.min(w.hours / 40, 1) * perf / 100;
-      w.week_score = r2(perf); w.vacation = { hours: Math.round(hrs * 1000) / 1000, final: !!acc };
-      vacMonth += hrs; if (!acc) vacFinal = false;
-    }
+    const evalSet = inp.eval_score != null;
+    const evalPts = evalSet ? Number(inp.eval_score) : RULES.evalDefault;
+    const empMarks = marks.filter(x => String(x.employee_id) === String(e.id));
     const inc = incidents.filter(x => String(x.employee_id) === String(e.id));
     const inMonth = inc.filter(x => x.date.slice(0, 7) === month);
     const counted = list => list.filter(x => !Number(x.excused));
-    const absMonth = counted(inMonth.filter(x => x.kind === 'absence')).length;
-    const absSix = counted(inc.filter(x => x.kind === 'absence')).length;
+    const noShowMonth = empMarks.filter(x => x.mark === 'no_show' && x.day.slice(0, 7) === month).length;
+    const absMonth = counted(inMonth.filter(x => x.kind === 'absence')).length + noShowMonth;
+    const absSix = counted(inc.filter(x => x.kind === 'absence')).length + empMarks.filter(x => x.mark === 'no_show').length;
     const complaints = counted(inMonth.filter(x => x.kind === 'complaint')).length, touchups = counted(inMonth.filter(x => x.kind === 'touchup')).length;
+    // Default: nothing happened (full points) until a no-show, an incident or the manager says otherwise.
+    const autoAbsence = absMonth > 0 ? 1 : 0, autoQuality = (complaints > 0) + (touchups > 0);
+    const absenceCode = inp.absence_code != null ? Number(inp.absence_code) : inp.absences != null ? (Number(inp.absences) > 0 ? 1 : 0) : autoAbsence;
+    const qualityCode = inp.quality_code != null ? Number(inp.quality_code) : inp.touchups != null ? Math.min(2, Number(inp.touchups)) : autoQuality;
+    const absPts = absencePoints(absenceCode), qualPts = qualityPoints(qualityCode);
+
+    const dayRows = [];
+    for (const d of days) {
+      const w = byDay.get(d), mk = markBy.get(`${e.id}|${d}`), ex = exBy.get(`${e.id}|${d}`);
+      const rate = rateOn(book, e.id, d, e.hourly_wage);
+      let row;
+      if (mk && MARKS[mk.mark]) {
+        const c = MARKS[mk.mark].credit;
+        row = { date: d, mark: mk.mark, mark_note: mk.note || '', clock: c, hours: c, loc: c, first_in: w?.first != null ? hm(w.first) : null, paid_hours: w ? r2(w.hours) : 0 };
+      } else if (w && w.first != null) {
+        if (w.open) { dayRows.push({ date: d, in_progress: true, first_in: hm(w.first), clock: clockCredit(w.first), paid_hours: r2(w.hours), rate: r2(rate) }); continue; }
+        const punctAuto = clockCredit(w.first), hoursAuto = hoursCredit(w.hours), locAuto = w.outside ? 0 : 1;
+        // Legacy exceptions (reason only) meant full clock-in credit.
+        const legacy = ex && ex.punct_credit == null && ex.hours_credit == null && ex.loc_credit == null;
+        row = { date: d, first_in: hm(w.first), paid_hours: r2(w.hours), outside: w.outside,
+          clock: ex?.punct_credit != null ? Number(ex.punct_credit) : legacy ? 1 : punctAuto,
+          hours: ex?.hours_credit != null ? Number(ex.hours_credit) : hoursAuto,
+          loc: ex?.loc_credit != null ? Number(ex.loc_credit) : locAuto,
+          auto: { clock: punctAuto, hours: hoursAuto, loc: locAuto }, exception: ex ? ex.reason : null };
+      } else continue;
+      const zero = row.mark && MARKS[row.mark].credit === 0;
+      row.perf = zero ? 0 : r2(row.clock * RULES.punctMax + row.hours * RULES.hoursMax + row.loc * RULES.locMax + evalPts + absPts + qualPts);
+      const bh = d >= RULES.bonusFrom ? perWeek / 5 * row.perf / 100 : 0;
+      row.bonus_hours = r3(bh); row.bonus_pay = r2(bh * rate); row.rate = r2(rate);
+      row.max_bonus_pay = d >= RULES.bonusFrom ? r2(perWeek / 5 * rate) : 0;
+      dayRows.push(row);
+    }
+    const scored = dayRows.filter(x => !x.in_progress);
+    const worked = scored.length > 0;
+    const avg = k => scored.length ? scored.reduce((a, x) => a + x[k], 0) / scored.length : null;
+    const punct = worked ? RULES.punctMax * avg('clock') : null, hrs = worked ? RULES.hoursMax * avg('hours') : null, loc = worked ? RULES.locMax * avg('loc') : null;
+    const total = worked ? punct + hrs + loc + evalPts + absPts + qualPts : null;
+    // Weeks (for display): Monday-Friday groups inside this month.
+    const weekMap = new Map();
+    for (const x of dayRows) { const wk = mondayOf(x.date); if (!weekMap.has(wk)) weekMap.set(wk, []); weekMap.get(wk).push(x); }
+    const weeks = [...weekMap.entries()].map(([wk, list]) => {
+      const sc = list.filter(x => !x.in_progress), a = k => sc.length ? sc.reduce((s, x) => s + x[k], 0) / sc.length : null;
+      const score = sc.length ? RULES.punctMax * a('clock') + RULES.hoursMax * a('hours') + RULES.locMax * a('loc') + evalPts + absPts + qualPts : null;
+      return { week_start: wk, week_end: addDays(wk, 6), days: list, score: r2(score),
+        bonus_hours: r3(sc.reduce((s, x) => s + x.bonus_hours, 0)), bonus_pay: r2(sc.reduce((s, x) => s + x.bonus_pay, 0)), max_bonus_pay: r2(sc.reduce((s, x) => s + x.max_bonus_pay, 0)) };
+    });
     const alerts = [];
     if (absMonth >= 2) alerts.push({ level: 'high', text: `${absMonth} absences without notice this month: termination review.` });
     if (absSix >= 4) alerts.push({ level: 'high', text: `${absSix} absences without notice in 6 months: termination review.` });
     else if (absSix === 3) alerts.push({ level: 'mid', text: '3 absences without notice in 6 months: final warning.' });
     if (complaints > 1 || touchups > 1) alerts.push({ level: 'mid', text: `${complaints} complaints and ${touchups} touch-ups this month: limit exceeded, review and warning.` });
-    if (absenceCode === 0 && absMonth > 0) alerts.push({ level: 'low', text: 'Absence code is 0 but an absence is recorded this month. Check the code.' });
-    if (qualityCode != null && qualityCode < Math.min(2, (complaints > 0) + (touchups > 0))) alerts.push({ level: 'low', text: 'Quality code is lower than the incidents recorded this month. Check the code.' });
-
+    const rate = rateOn(book, e.id, monthEnd(month) < today ? monthEnd(month) : today, e.hourly_wage);
+    const bonusHours = scored.reduce((s, x) => s + x.bonus_hours, 0), bonusPay = scored.reduce((s, x) => s + x.bonus_pay, 0), maxPay = scored.reduce((s, x) => s + x.max_bonus_pay, 0);
     out.push({
       employee_id: String(e.id), name: e.name, title: e.title, employment_status: e.employment_status, month, rate: r2(rate), worked,
-      weeks: weekRows, weekly_avg: r2(weeklyAvg), weeks_rated: rated.length,
-      absence_code: absenceCode, quality_code: qualityCode, points: { absence: absPts, quality: qualPts },
+      days: dayRows, weeks, days_counted: scored.length,
+      on_time: scored.filter(x => x.clock === 1).length, half_days: scored.filter(x => x.clock === 0.5).length, zero_days: scored.filter(x => x.clock === 0).length,
+      hours_full: scored.filter(x => x.hours === 1).length, hours_half: scored.filter(x => x.hours === 0.5).length,
+      outside_days: scored.filter(x => x.loc === 0 && !x.mark).length,
+      marked: scored.filter(x => x.mark).map(x => ({ date: x.date, mark: x.mark })),
+      avg_paid_hours: worked ? r2(scored.filter(x => !x.mark).reduce((s, x) => s + (x.paid_hours || 0), 0) / Math.max(1, scored.filter(x => !x.mark).length)) : null,
+      points: { clock: r2(punct), hours: r2(hrs), location: r2(loc), eval: evalPts, absence: absPts, quality: qualPts },
+      eval_set: evalSet, eval_comment: inp.eval_comment || '',
+      absence_code: absenceCode, quality_code: qualityCode, codes_manual: { absence: inp.absence_code != null, quality: inp.quality_code != null },
       incidents: inMonth.map(x => ({ id: x.id, date: x.date, kind: x.kind, project: x.project || '', reason: x.reason || '', excused: !!Number(x.excused) })),
-      counts: { absences: absMonth, absences_6mo: absSix, complaints, touchups },
-      suggested: { absence: absMonth > 0 ? 1 : null, quality: (complaints > 0) + (touchups > 0) || null },
-      alerts, missing, final: complete, finalized_at: inp.finalized_at || null,
-      total: r2(total), earned: r2(earned), possible, classification: classify(total),
-      bonus_hours: bonusHours == null ? null : Math.round(bonusHours * 1000) / 1000, bonus_pay: bonusHours == null ? null : r2(bonusHours * rate),
-      vacation_hours: Math.round(vacMonth * 1000) / 1000, vacation_final: vacFinal, note: inp.note || ''
+      counts: { absences: absMonth, no_shows: noShowMonth, absences_6mo: absSix, complaints, touchups },
+      alerts, finalized_at: inp.finalized_at || null,
+      total: r2(total), classification: classify(total),
+      bonus_hours: r3(bonusHours), bonus_pay: r2(bonusPay), max_bonus_pay: r2(maxPay)
     });
   }
-  return { tz, month, rules: RULES, hours_table: HOURS_TABLE, employees: out };
+  return { tz, month, today, rules: RULES, bonus_per_week: perWeek, employees: out };
 }
 
-function addMonths(month, n) { const [y, m] = month.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`; }
-
 export async function yearScores(year, onlyId) {
-  const now = new Date(), lastMonth = year < now.getUTCFullYear() ? 12 : year === now.getUTCFullYear() ? now.getUTCMonth() + 1 : 0;
-  const months = []; for (let m = 1; m <= lastMonth; m++) months.push(`${year}-${pad(m)}`);
-  const per = {}; let tz = null;
+  const tz = await companyTz(), today = localNow(tz).date, cur = today.slice(0, 7);
+  const months = []; for (let m = 1; m <= 12; m++) { const mo = `${year}-${pad(m)}`; if (mo <= cur) months.push(mo); }
+  const per = {};
   for (const mo of months) {
-    const r = await monthScores(mo, onlyId); tz = r.tz;
+    const r = await monthScores(mo, onlyId);
     for (const e of r.employees) {
-      const p = (per[e.employee_id] ||= { employee_id: e.employee_id, name: e.name, title: e.title, employment_status: e.employment_status, rate: e.rate, months: {}, notFinal: [], bonus_hours: 0, bonus_pay: 0, vacation_hours: 0 });
-      p.months[mo] = e.worked && e.total != null ? e.total : null;
-      if (e.worked && !e.finalized_at) p.notFinal.push(mo);
-      if (e.worked && e.bonus_hours != null) { p.bonus_hours += e.bonus_hours; p.bonus_pay += e.bonus_pay; }
-      p.vacation_hours += e.vacation_hours || 0;
+      const p = (per[e.employee_id] ||= { employee_id: e.employee_id, name: e.name, title: e.title, employment_status: e.employment_status, rate: e.rate, months: {}, notFinal: [], bonus_hours: 0, bonus_pay: 0 });
+      p.months[mo] = e.worked ? e.total : null;
+      if (e.worked && !e.finalized_at && mo < cur) p.notFinal.push(mo);
+      p.bonus_hours += e.bonus_hours || 0; p.bonus_pay += e.bonus_pay || 0;
     }
   }
   const rows = Object.values(per).map(p => {
     const vals = Object.values(p.months).filter(v => v != null);
     const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-    return { ...p, average: r2(avg), classification: classify(avg), months_worked: vals.length, final: !p.notFinal.length,
-      bonus_hours: Math.round(Math.min(RULES.bonusYearMax, p.bonus_hours) * 1000) / 1000, bonus_pay: r2(p.bonus_hours > RULES.bonusYearMax ? p.bonus_pay * RULES.bonusYearMax / p.bonus_hours : p.bonus_pay),
-      vacation_hours: Math.round(Math.min(RULES.vacationYearMax, p.vacation_hours) * 1000) / 1000 };
+    return { ...p, average: r2(avg), classification: classify(avg), months_worked: vals.length, final: !p.notFinal.length, bonus_hours: r3(p.bonus_hours), bonus_pay: r2(p.bonus_pay) };
   });
-  // Rankings by yearly average (painters with no scored month are left out).
   rows.filter(r => r.average != null).sort((a, b) => b.average - a.average).forEach((r, i) => { r.rank = i + 1; });
-  return { tz, rules: RULES, months, employees: rows };
+  return { tz, rules: RULES, months, employees: rows, bonus_per_week: await bonusPerWeek() };
 }
 
-/* Vacation earned under the PDF formula, per employee: { final, provisional, byWeek: [[week_start, hours]] }
-   Used by the Vacations tab. Each calendar year is capped at 40 hours. */
-export async function pdfVacation(onlyId) {
-  await ensurePerformance();
-  const now = new Date(), cur = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}`;
-  const out = new Map();
-  const add = (id, wk, h, final) => {
-    const k = String(id); if (!out.has(k)) out.set(k, { final: 0, provisional: 0, byWeek: [], perYear: {} });
-    const o = out.get(k), y = weekMonth(wk).slice(0, 4), room = Math.max(0, RULES.vacationYearMax - (o.perYear[y] || 0)), use = Math.min(h, room);
-    o.perYear[y] = (o.perYear[y] || 0) + use; o.byWeek.push([wk, use]); if (final) o.final += use; else o.provisional += use;
-  };
-  const fromMonth = weekMonth(RULES.vacationFrom);
-  for (let mo = fromMonth; mo <= cur; mo = addMonths(mo, 1)) {
-    const r = await monthScores(mo, onlyId);
-    for (const e of r.employees) for (const w of e.weeks) if (w.vacation) add(e.employee_id, w.week_start, w.vacation.hours, w.vacation.final);
+/* Bonus earned per finished day since the bonus started, for one painter. */
+async function bonusDays(empId) {
+  const tz = await companyTz(), today = localNow(tz).date, out = [];
+  for (let mo = RULES.bonusFrom.slice(0, 7); mo <= today.slice(0, 7); mo = addMonths(mo, 1)) {
+    const e = (await monthScores(mo, empId)).employees[0]; if (!e) continue;
+    for (const d of e.days) if (!d.in_progress && d.date < today && d.date >= RULES.bonusFrom) out.push(d);
   }
-  // Finalized weeks whose shifts were later removed by the nightly cleanup are still counted.
-  const acc = onlyId ? await sql`SELECT employee_id,week_start,hours FROM vacation_accrual WHERE employee_id=${onlyId}` : await sql`SELECT employee_id,week_start,hours FROM vacation_accrual`;
-  for (const a of acc) { const o = out.get(String(a.employee_id)); if (!o || !o.byWeek.some(([wk]) => wk === a.week_start)) add(a.employee_id, a.week_start, Number(a.hours), true); }
+  return { days: out, today };
+}
+const dateOf = iso => String(iso || '').slice(0, 10);
+export async function bonusSummary(empId) {
+  await ensurePerformance();
+  const { days, today } = await bonusDays(empId);
+  const reqs = await sql`SELECT * FROM bonus_requests WHERE employee_id=${empId} ORDER BY created_at DESC`;
+  const live = reqs.filter(r => r.status !== 'denied');
+  const lastTo = live.length ? live.reduce((m, r) => r.period_to > m ? r.period_to : m, '') : '';
+  const open = days.filter(d => !lastTo || d.date > lastTo);
+  const sum = (l, k) => l.reduce((a, d) => a + (d[k] || 0), 0);
+  const anchor = live.length ? dateOf(live[0].created_at) : RULES.bonusFrom;
+  const [ay, am, ad] = anchor.split('-').map(Number);
+  const nextDate = new Date(Date.UTC(ay, am - 1 + RULES.requestEveryMonths, ad)).toISOString().slice(0, 10);
+  const pending = reqs.find(r => r.status === 'pending');
+  const wk = mondayOf(today), mo = today.slice(0, 7);
+  return {
+    today, from: RULES.bonusFrom, available_hours: r3(sum(open, 'bonus_hours')), available_pay: r2(sum(open, 'bonus_pay')),
+    available_from: open[0]?.date || null, available_to: open.length ? open[open.length - 1].date : null,
+    max_available_pay: r2(sum(open, 'max_bonus_pay')),
+    earned_total_pay: r2(sum(days, 'bonus_pay')), earned_total_hours: r3(sum(days, 'bonus_hours')),
+    week_pay: r2(sum(days.filter(d => d.date >= wk), 'bonus_pay')), week_max: r2(sum(days.filter(d => d.date >= wk), 'max_bonus_pay')),
+    month_pay: r2(sum(days.filter(d => d.date.slice(0, 7) === mo), 'bonus_pay')), month_max: r2(sum(days.filter(d => d.date.slice(0, 7) === mo), 'max_bonus_pay')),
+    next_request: nextDate, can_request: !pending && today >= nextDate && sum(open, 'bonus_pay') > 0, pending: !!pending,
+    paid_total: r2(reqs.filter(r => r.status === 'approved').reduce((a, r) => a + Number(r.approved_amount ?? r.amount), 0)),
+    requests: reqs.map(r => ({ id: r.id, period_from: r.period_from, period_to: r.period_to, hours: Number(r.hours), amount: Number(r.amount), approved_amount: r.approved_amount == null ? null : Number(r.approved_amount), status: r.status, note: r.note || '', manager_note: r.manager_note || '', created_at: r.created_at, decided_at: r.decided_at }))
+  };
+}
+export async function pendingBonusRequests() { await ensurePerformance(); return Number((await sql`SELECT COUNT(*) AS n FROM bonus_requests WHERE status='pending'`)[0].n || 0); }
+export async function unseenBonusAnswers(empId) { await ensurePerformance(); return Number((await sql`SELECT COUNT(*) AS n FROM bonus_requests WHERE employee_id=${empId} AND status<>'pending' AND seen_at IS NULL`)[0].n || 0); }
+
+/* Manager reminders: painters with no clock-in today (after 8:15, weekdays) and evaluations still on 18 in the last week of the month. */
+const isPainterRole = e => !/manager|admin|owner/i.test(String(e.title || ''));
+export async function managerReminders() {
+  await ensurePerformance();
+  const tz = await companyTz(), now = localNow(tz), today = now.date, out = { today, noClockIn: [], evalDue: null };
+  const emps = (await sql`SELECT id,name,title FROM employees WHERE employment_status='active' ORDER BY name`).filter(isPainterRole);
+  const wd = weekday(today);
+  if (wd >= 1 && wd <= 5 && now.minutes > 495) {
+    const since = new Date(Date.now() - 36 * 3600000).toISOString();
+    const recent = await sql`SELECT employee_id,clock_in FROM shifts WHERE clock_in>=${since}`;
+    const inToday = new Set(recent.filter(s => parts(s.clock_in, tz).date === today).map(s => String(s.employee_id)));
+    const marked = new Set((await sql`SELECT employee_id FROM performance_day_marks WHERE day=${today}`).map(m => String(m.employee_id)));
+    out.noClockIn = emps.filter(e => !inToday.has(String(e.id)) && !marked.has(String(e.id))).map(e => ({ id: String(e.id), name: e.name }));
+  }
+  // Last 7 days of the month (and the first 3 of the next one, for the month just ended).
+  const mo = today.slice(0, 7), daysLeft = (Date.parse(monthEnd(mo) + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000;
+  const target = daysLeft <= 6 ? mo : Number(today.slice(8, 10)) <= 3 ? addMonths(mo, -1) : null;
+  if (target) {
+    const from = new Date(Date.parse(`${target}-01T00:00:00Z`) - 86400000).toISOString(), to = new Date(Date.parse(monthEnd(target) + 'T00:00:00Z') + 2 * 86400000).toISOString();
+    const worked = new Set((await sql`SELECT DISTINCT employee_id FROM shifts WHERE clock_in>=${from} AND clock_in<${to}`).map(r => String(r.employee_id)));
+    const inputs = new Map((await sql`SELECT employee_id,eval_score,finalized_at FROM performance_inputs WHERE month=${target}`).map(r => [String(r.employee_id), r]));
+    const due = emps.filter(e => worked.has(String(e.id)) && inputs.get(String(e.id))?.eval_score == null && !inputs.get(String(e.id))?.finalized_at);
+    if (due.length) out.evalDue = { month: target, names: due.map(e => e.name), days_left: target === mo ? daysLeft : 0 };
+  }
   return out;
 }
 
@@ -278,6 +320,7 @@ const okMonth = v => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || ''));
 const okDay = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(v));
 async function isFinalized(id, month) { const r = (await sql`SELECT finalized_at FROM performance_inputs WHERE employee_id=${id} AND month=${month}`)[0]; return !!r?.finalized_at; }
 const lockedMsg = 'This month is finalized. Reopen it first to change anything.';
+const credit = v => v === '' || v == null ? null : [0, 0.5, 1].includes(Number(v)) ? Number(v) : undefined;
 
 export default async function handler(req, res) {
   try {
@@ -286,12 +329,36 @@ export default async function handler(req, res) {
     const month = u.searchParams.get('month'), year = Number(u.searchParams.get('year'));
     if (u.searchParams.get('mine') === '1') {
       const emp = await getEmployeeSession(req); if (!emp) return json(res, 401, { error: 'Employee login required.' });
-      if (okMonth(month)) { const r = await monthScores(month, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined }); }
+      if (req.method === 'POST') {
+        if (!requireSameOrigin(req, res)) return;
+        if (b.action === 'bonus_seen') { await sql`UPDATE bonus_requests SET seen_at=${nowIso()} WHERE employee_id=${emp.id} AND status<>'pending' AND seen_at IS NULL`; return json(res, 200, { ok: true }); }
+        if (b.action !== 'bonus_request') return json(res, 400, { error: 'Unknown action.' });
+        const s = await bonusSummary(emp.id);
+        if (s.pending) return json(res, 400, { error: 'You already have a bonus request waiting.' });
+        if (s.today < s.next_request) return json(res, 400, { error: `You can request your bonus from ${s.next_request}.` });
+        if (!(s.available_pay > 0)) return json(res, 400, { error: 'There is no bonus to request yet.' });
+        const note = String(b.note || '').trim().slice(0, 300) || null;
+        await sql`INSERT INTO bonus_requests(employee_id,period_from,period_to,hours,amount,status,note,created_at) VALUES(${emp.id},${s.available_from},${s.available_to},${s.available_hours},${s.available_pay},'pending',${note},${nowIso()})`;
+        await audit('employee', emp.id, 'bonus_requested', { amount: s.available_pay, from: s.available_from, to: s.available_to });
+        return json(res, 200, { ok: true, bonus: await bonusSummary(emp.id) });
+      }
+      if (u.searchParams.get('bonus') === '1') return json(res, 200, { bonus: await bonusSummary(emp.id) });
+      if (okMonth(month)) { const r = await monthScores(month, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined, bonus: await bonusSummary(emp.id) }); }
       if (year >= 2000 && year <= 2100) { const r = await yearScores(year, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined }); }
       return json(res, 400, { error: 'Choose a month or a year.' });
     }
     const manager = await getManager(req); if (!manager) return json(res, 401, { error: 'Manager login required.' });
     if (req.method === 'GET') {
+      if (u.searchParams.get('marks') === '1') {
+        const f = u.searchParams.get('from'), t = u.searchParams.get('to');
+        if (!okDay(f) || !okDay(t)) return json(res, 400, { error: 'Choose dates.' });
+        return json(res, 200, { marks: await sql`SELECT employee_id,day,mark,note FROM performance_day_marks WHERE day>=${f} AND day<=${t}`, labels: Object.fromEntries(Object.entries(MARKS).map(([k, v]) => [k, v.label])) });
+      }
+      if (u.searchParams.get('reminders') === '1') return json(res, 200, await managerReminders());
+      if (u.searchParams.get('bonusRequests') === '1') {
+        const rows = await sql`SELECT b.*,e.name FROM bonus_requests b JOIN employees e ON e.id=b.employee_id ORDER BY CASE b.status WHEN 'pending' THEN 0 ELSE 1 END, b.created_at DESC LIMIT 200`;
+        return json(res, 200, { requests: rows.map(r => ({ ...r, id: String(r.id), employee_id: String(r.employee_id), hours: Number(r.hours), amount: Number(r.amount), approved_amount: r.approved_amount == null ? null : Number(r.approved_amount) })), bonus_per_week: await bonusPerWeek() });
+      }
       if (okMonth(month)) return json(res, 200, await monthScores(month));
       if (year >= 2000 && year <= 2100) return json(res, 200, await yearScores(year));
       return json(res, 400, { error: 'Choose a month or a year.' });
@@ -306,41 +373,65 @@ export default async function handler(req, res) {
       await audit('manager', manager.id, 'company_timezone_set', { tz });
       return json(res, 200, { ok: true });
     }
+    if (b.bonusPerWeek !== undefined) {
+      const v = Number(b.bonusPerWeek);
+      if (!Number.isFinite(v) || v < 0 || v > 10) return json(res, 400, { error: 'Enter bonus hours per week from 0 to 10.' });
+      await sql`INSERT INTO app_settings(key,value,updated_at) VALUES('bonus_hours_per_week',${String(v)},${now}) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`;
+      await audit('manager', manager.id, 'bonus_per_week_set', { hours: v });
+      return json(res, 200, { ok: true, bonus_per_week: v });
+    }
+    if (b.action === 'bonus_decide') {
+      const r = (await sql`SELECT * FROM bonus_requests WHERE id=${Number(b.id)}`)[0];
+      if (!r) return json(res, 404, { error: 'Request not found.' });
+      if (!['approved', 'denied'].includes(b.status)) return json(res, 400, { error: 'Choose approve or deny.' });
+      const amt = b.amount === '' || b.amount == null ? Number(r.amount) : Number(b.amount);
+      if (b.status === 'approved' && (!Number.isFinite(amt) || amt < 0 || amt > 100000)) return json(res, 400, { error: 'Enter a valid amount.' });
+      const mnote = String(b.note || '').trim().slice(0, 300) || null;
+      await sql`UPDATE bonus_requests SET status=${b.status},approved_amount=${b.status === 'approved' ? Math.round(amt * 100) / 100 : null},manager_note=${mnote},decided_at=${now},decided_by=${manager.id},seen_at=NULL WHERE id=${r.id}`;
+      await audit('manager', manager.id, 'bonus_' + b.status, { request: r.id, employee_id: r.employee_id, requested: Number(r.amount), approved: b.status === 'approved' ? amt : null, note: mnote });
+      return json(res, 200, { ok: true });
+    }
     const id = Number(b.employeeId); if (!Number.isInteger(id) || id <= 0) return json(res, 400, { error: 'Choose a painter.' });
     const reply = async mo => json(res, 200, { ok: true, employee: (await monthScores(mo, id)).employees[0] });
 
-    if (b.action === 'week') { // Rule 1: weekly rating + comment
-      if (!okDay(b.week) || mondayOf(b.week) !== b.week) return json(res, 400, { error: 'Choose a week.' });
-      const mo = weekMonth(b.week); if (await isFinalized(id, mo)) return json(res, 400, { error: lockedMsg });
-      const rating = b.rating === '' || b.rating == null ? null : Number(b.rating);
-      if (rating != null && (!Number.isFinite(rating) || rating < 0 || rating > 30)) return json(res, 400, { error: 'The manager rating must be from 0 to 30.' });
-      const comment = String(b.comment ?? '').trim().slice(0, 500) || null;
-      await sql`INSERT INTO performance_weekly(employee_id,week_start,rating,comment,updated_at,updated_by) VALUES(${id},${b.week},${rating},${comment},${now},${manager.id})
-        ON CONFLICT(employee_id,week_start) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=excluded.updated_at,updated_by=excluded.updated_by`;
-      await audit('manager', manager.id, 'performance_rating', { employee_id: id, week: b.week, rating, comment });
-      return reply(mo);
-    }
-    if (b.action === 'hours_exception') { // Rule 3 exception
-      if (!okDay(b.week) || mondayOf(b.week) !== b.week) return json(res, 400, { error: 'Choose a week.' });
-      const mo = weekMonth(b.week); if (await isFinalized(id, mo)) return json(res, 400, { error: lockedMsg });
-      const reason = b.reason == null ? null : String(b.reason).trim().slice(0, 200);
-      if (b.reason != null && !reason) return json(res, 400, { error: 'Write the reason for the exception.' });
-      await sql`INSERT INTO performance_weekly(employee_id,week_start,hours_exception,updated_at,updated_by) VALUES(${id},${b.week},${reason},${now},${manager.id})
-        ON CONFLICT(employee_id,week_start) DO UPDATE SET hours_exception=excluded.hours_exception,updated_at=excluded.updated_at,updated_by=excluded.updated_by`;
-      await audit('manager', manager.id, reason ? 'performance_hours_exception' : 'performance_hours_exception_removed', { employee_id: id, week: b.week, reason });
-      return reply(mo);
-    }
-    if (b.action === 'day_exception') { // Rule 2 exception
+    if (b.action === 'day_mark') { // Dashboard: no show / absent / unpaid / paid / approved, or clear
       if (!okDay(b.day)) return json(res, 400, { error: 'Choose a day.' });
-      const mo = weekMonth(mondayOf(b.day)); if (await isFinalized(id, mo)) return json(res, 400, { error: lockedMsg });
-      const reason = b.reason == null ? null : String(b.reason).trim().slice(0, 200);
-      if (b.reason != null && !reason) return json(res, 400, { error: 'Write the reason for the exception.' });
-      if (reason) await sql`INSERT INTO performance_day_exceptions(employee_id,day,reason,created_at,created_by) VALUES(${id},${b.day},${reason},${now},${manager.id}) ON CONFLICT(employee_id,day) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at,created_by=excluded.created_by`;
-      else await sql`DELETE FROM performance_day_exceptions WHERE employee_id=${id} AND day=${b.day}`;
-      await audit('manager', manager.id, reason ? 'performance_day_exception' : 'performance_day_exception_removed', { employee_id: id, day: b.day, reason });
+      const mo = b.day.slice(0, 7); if (await isFinalized(id, mo)) return json(res, 400, { error: lockedMsg });
+      const mark = b.mark ? String(b.mark) : null;
+      if (mark && !MARKS[mark]) return json(res, 400, { error: 'Choose how to mark the day.' });
+      const note = String(b.note || '').trim().slice(0, 200) || null;
+      if (mark) await sql`INSERT INTO performance_day_marks(employee_id,day,mark,note,created_at,created_by) VALUES(${id},${b.day},${mark},${note},${now},${manager.id}) ON CONFLICT(employee_id,day) DO UPDATE SET mark=excluded.mark,note=excluded.note,created_at=excluded.created_at,created_by=excluded.created_by`;
+      else await sql`DELETE FROM performance_day_marks WHERE employee_id=${id} AND day=${b.day}`;
+      await audit('manager', manager.id, mark ? 'performance_day_marked' : 'performance_day_mark_cleared', { employee_id: id, day: b.day, mark, note });
       return reply(mo);
     }
-    if (b.action === 'codes') { // Rules 4 and 5
+    if (b.action === 'eval') { // Rule: manager evaluation, monthly 0-25 (18 by default)
+      if (!okMonth(b.month)) return json(res, 400, { error: 'Choose a month.' });
+      if (await isFinalized(id, b.month)) return json(res, 400, { error: lockedMsg });
+      const v = b.score === '' || b.score == null ? null : Number(b.score);
+      if (v != null && (!Number.isFinite(v) || v < 0 || v > RULES.evalMax)) return json(res, 400, { error: 'The manager evaluation must be from 0 to 25.' });
+      const comment = String(b.comment ?? '').trim().slice(0, 500) || null;
+      await sql`INSERT INTO performance_inputs(employee_id,month,eval_score,eval_comment,updated_at) VALUES(${id},${b.month},${v},${comment},${now})
+        ON CONFLICT(employee_id,month) DO UPDATE SET eval_score=excluded.eval_score,eval_comment=excluded.eval_comment,updated_at=excluded.updated_at`;
+      await audit('manager', manager.id, 'performance_eval', { employee_id: id, month: b.month, score: v, comment });
+      return reply(b.month);
+    }
+    if (b.action === 'day_override') { // adjust one day's clock-in / hours / location credit
+      if (!okDay(b.day)) return json(res, 400, { error: 'Choose a day.' });
+      const mo = b.day.slice(0, 7); if (await isFinalized(id, mo)) return json(res, 400, { error: lockedMsg });
+      const pc = credit(b.clock), hc = credit(b.hours), lc = credit(b.loc);
+      if ([pc, hc, lc].includes(undefined)) return json(res, 400, { error: 'Choose full, half or zero.' });
+      const reason = String(b.reason || '').trim().slice(0, 200);
+      if (pc == null && hc == null && lc == null) await sql`DELETE FROM performance_day_exceptions WHERE employee_id=${id} AND day=${b.day}`;
+      else {
+        if (!reason) return json(res, 400, { error: 'Write the reason for the change.' });
+        await sql`INSERT INTO performance_day_exceptions(employee_id,day,reason,punct_credit,hours_credit,loc_credit,created_at,created_by) VALUES(${id},${b.day},${reason},${pc},${hc},${lc},${now},${manager.id})
+          ON CONFLICT(employee_id,day) DO UPDATE SET reason=excluded.reason,punct_credit=excluded.punct_credit,hours_credit=excluded.hours_credit,loc_credit=excluded.loc_credit,created_at=excluded.created_at,created_by=excluded.created_by`;
+      }
+      await audit('manager', manager.id, 'performance_day_override', { employee_id: id, day: b.day, clock: pc, hours: hc, loc: lc, reason });
+      return reply(mo);
+    }
+    if (b.action === 'codes') { // absence and complaints/touch-ups; '' = automatic from the records
       if (!okMonth(b.month)) return json(res, 400, { error: 'Choose a month.' });
       if (await isFinalized(id, b.month)) return json(res, 400, { error: lockedMsg });
       const ab = b.absence_code === '' || b.absence_code == null ? null : Number(b.absence_code);
@@ -375,17 +466,13 @@ export default async function handler(req, res) {
       const e = (await monthScores(b.month, id)).employees[0];
       if (!e || !e.worked) return json(res, 400, { error: 'No work this month: nothing to finalize.' });
       if (b.action === 'finalize') {
-        if (!e.final) return json(res, 400, { error: 'Enter every weekly rating and both monthly codes first.' });
         await sql`INSERT INTO performance_inputs(employee_id,month,updated_at,finalized_at,finalized_by,final_score) VALUES(${id},${b.month},${now},${now},${manager.id},${e.total})
           ON CONFLICT(employee_id,month) DO UPDATE SET finalized_at=excluded.finalized_at,finalized_by=excluded.finalized_by,final_score=excluded.final_score`;
-        for (const w of e.weeks) if (w.vacation) await sql`INSERT INTO vacation_accrual(employee_id,week_start,hours,score,finalized_at) VALUES(${id},${w.week_start},${w.vacation.hours},${w.week_score},${now})
-          ON CONFLICT(employee_id,week_start) DO UPDATE SET hours=excluded.hours,score=excluded.score,finalized_at=excluded.finalized_at`;
         await audit('manager', manager.id, 'performance_finalized', { employee_id: id, month: b.month, score: e.total, bonus_hours: e.bonus_hours, bonus_pay: e.bonus_pay });
       } else {
         const reason = String(b.reason || '').trim().slice(0, 300);
         if (!reason) return json(res, 400, { error: 'Write why the month is being reopened.' });
         await sql`UPDATE performance_inputs SET finalized_at=NULL,finalized_by=NULL WHERE employee_id=${id} AND month=${b.month}`;
-        for (const w of e.weeks) await sql`DELETE FROM vacation_accrual WHERE employee_id=${id} AND week_start=${w.week_start}`;
         await audit('manager', manager.id, 'performance_reopened', { employee_id: id, month: b.month, reason });
       }
       return reply(b.month);
