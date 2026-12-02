@@ -1257,3 +1257,25 @@ table.perfDays{min-width:0;width:100%}
 @media(max-width:560px){.perfRateIn{width:70px!important}}
 .warnTxt{color:#b91c1c;font-weight:700}#supReplacePanel ul{max-height:180px;overflow:auto;margin:6px 0}#supReplacePanel details{margin:8px 0}
 #supReplacePanel .supCheck{white-space:normal;align-items:flex-start;margin:8px 0}#supReplacePanel .supCheck input{margin-top:3px}#srGo{background:#dc2626;color:#fff;border-color:#dc2626}
+/* Painter performance: vertical bars */
+.vbarChart{position:relative;display:flex;gap:8px;align-items:flex-end;padding:8px 0 4px 34px;overflow-x:auto}
+.vbarLines{position:absolute;left:0;right:0;top:34px;height:160px;display:flex;flex-direction:column;justify-content:space-between;pointer-events:none}
+.vbarLines span{font-size:10px;color:var(--muted);border-top:1px dashed #e5e7eb;line-height:0;padding-top:0;width:100%;display:block}
+.vbar{flex:1 0 62px;max-width:110px;display:flex;flex-direction:column;align-items:center;gap:4px;background:none;padding:4px 2px;border-radius:12px;color:var(--text);position:relative;z-index:1}
+button.vbar:hover,button.vbar.on{background:#f3f4f6}
+button.vbar.on .vbarName{text-decoration:underline}
+.vbarPct{font-weight:900;font-size:15px}.vbarPct.great{color:#15803d}.vbarPct.mid{color:#b45309}.vbarPct.low{color:#b91c1c}
+.vbarTrack{height:160px;width:38px;background:#f1f1f3;border-radius:10px;display:flex;align-items:flex-end;overflow:hidden}
+.vbarTrack i{display:block;width:100%;border-radius:10px 10px 0 0;transition:height .6s var(--ease,ease)}
+.vbarTrack i.great,.vbarLegend i.great{background:#16a34a}.vbarTrack i.mid,.vbarLegend i.mid{background:#f59e0b}.vbarTrack i.low,.vbarLegend i.low{background:#ef4444}
+.vbarName{font-size:12px;font-weight:800;text-align:center;line-height:1.2}
+.vbarPts{font-size:11px;color:var(--muted);font-weight:700}
+.vbarLegend{display:flex;flex-wrap:wrap;gap:12px;margin:6px 0}.vbarLegend span{display:inline-flex;align-items:center;gap:5px}.vbarLegend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.vbarDetail{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:6px;background:#fff}
+.vbarChart.weeks{padding-left:0}.vbarChart.weeks .vbarTrack{height:110px}
+@media(max-width:480px){.vbarChart{gap:4px;padding-left:0}.vbarLines{display:none}.vbar{flex:1 0 46px}.vbarTrack{width:30px;height:140px}.vbarName{font-size:11px}}
+.sugList{margin:6px 0 0;padding-left:20px}.sugList li{margin:8px 0}
+.sugHead{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.sugPts{font-size:12px;font-weight:900;color:#15803d;white-space:nowrap}
+.sugTip{font-weight:700;margin-top:2px}
+.ringTxt{padding:0 14px}.ringTxt span{font-size:11px;line-height:1.15;max-width:88px;margin:3px auto 0}
