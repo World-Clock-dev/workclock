@@ -705,16 +705,17 @@
     if(!$('empSupItems'))return;
     const q=($('empSupSearch').value||'').trim().toLowerCase();
     const items=supEmp.items.filter(i=>!q||[i.name,i.category,supT(i.name),supT(i.category)].join(' ').toLowerCase().includes(q));
-    const cats=[...new Set(items.map(i=>i.category))].sort((a,b)=>supCatOrder(a)-supCatOrder(b)||a.localeCompare(b));let lastG=null;
+    const vc=i=>i.view_cat||i.category;
+    const cats=[...new Set(items.map(vc))].sort((a,b)=>supCatOrder(a)-supCatOrder(b)||a.localeCompare(b));let lastG=null;
     const pick=i=>{const n=supCart.get(String(i.id))||0;return `<div class="supPick${n?' on':''}"><div class="supPickName"><b>${esc(supT(i.name))}</b><span>${esc(supT(i.unit))}${Number(i.returnable)?` · <em class="retTag">${esc(t('supReturnable'))}</em>`:''}</span></div><div class="supStep"><button type="button" data-sup-dec="${i.id}" aria-label="${esc(t('supLess'))}"${n?'':' disabled'}>−</button><input data-sup-qty="${i.id}" inputmode="numeric" value="${n||''}" placeholder="0" aria-label="${esc(supT(i.name))}"/><button type="button" data-sup-inc="${i.id}" aria-label="${esc(t('supMore'))}">+</button></div></div>`;};
     const grouped=cats.some(c=>c.includes(' · '));
-    const groups=[...new Set(supEmp.items.map(i=>supGroupOf(i.category)))].sort((a,b)=>supCatOrder(a+' · ')-supCatOrder(b+' · ')||a.localeCompare(b));
+    const groups=[...new Set(supEmp.items.map(i=>supGroupOf(vc(i))))].sort((a,b)=>supCatOrder(a+' · ')-supCatOrder(b+' · ')||a.localeCompare(b));
     const tabs=grouped&&!q&&groups.length>1;
     if(!groups.includes(supEmpGroup))supEmpGroup=groups[0];
     $('empSupTabs').classList.toggle('hide',!tabs);
-    if(tabs){$('empSupTabs').innerHTML=supTabsHtml(groups,supEmpGroup,g=>supT(g==='Other'?'Other':g),g=>supEmp.items.filter(i=>supGroupOf(i.category)===g&&supCart.get(String(i.id))).length);
+    if(tabs){$('empSupTabs').innerHTML=supTabsHtml(groups,supEmpGroup,g=>supT(g==='Other'?'Other':g),g=>supEmp.items.filter(i=>supGroupOf(vc(i))===g&&supCart.get(String(i.id))).length);
       document.querySelectorAll('#empSupTabs [data-sgroup]').forEach(b=>b.onclick=()=>{supEmpGroup=b.dataset.sgroup;renderEmpSupplies();$('empSupTabs').scrollIntoView({block:'nearest'});});}
-    $('empSupItems').innerHTML=cats.filter(c=>!tabs||supGroupOf(c)===supEmpGroup).map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!tabs&&g&&g!==lastG?`<div class="supGroup">${esc(supT(g))}</div>`:'';lastG=g;const list=items.filter(i=>i.category===c);
+    $('empSupItems').innerHTML=cats.filter(c=>!tabs||supGroupOf(c)===supEmpGroup).map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!tabs&&g&&g!==lastG?`<div class="supGroup">${esc(supT(g))}</div>`:'';lastG=g;const list=items.filter(i=>vc(i)===c);
       if(!grouped)return `<div class="supCat">${esc(supT(c))}</div>`+list.map(pick).join('');
       const picked=list.filter(i=>supCart.get(String(i.id))).length,open=q||picked||supOpenCats.has(c);
       return head+`<details class="supSub" data-sup-cat="${esc(c)}"${open?' open':''}><summary><b>${esc(supT(sub))}</b><span class="muted small">${list.length}${picked?` · ${picked} ✓`:''}</span></summary>${list.map(pick).join('')}</details>`;}).join('')||`<div class="dashEmpty">${esc(supEmp.items.length?t('supNoMatch'):t('supNoItems'))}</div>`;
@@ -2349,18 +2350,19 @@
     $('supCatList').innerHTML=cats.map(c=>`<option value="${esc(c)}"></option>`).join('');
     const q=($('supSearch').value||'').trim().toLowerCase(),lowOnly=$('supLowOnly').checked;
     const isLow=supIsLow;
-    const allGroups=[...new Set(supData.items.map(i=>supGroupOf(i.category)))].sort((a,b)=>supCatOrder(a+' · ')-supCatOrder(b+' · ')||a.localeCompare(b));
+    const vc=i=>i.view_cat||i.category;
+    const allGroups=[...new Set(supData.items.map(i=>supGroupOf(vc(i))))].sort((a,b)=>supCatOrder(a+' · ')-supCatOrder(b+' · ')||a.localeCompare(b));
     const useTabs=allGroups.some(g=>SUP_GROUPS.includes(g))&&!q&&!cf.value&&!lowOnly;
     if(!allGroups.includes(supStockGroup))supStockGroup=allGroups[0];
     $('supGroupTabs').classList.toggle('hide',!useTabs);
-    if(useTabs){$('supGroupTabs').innerHTML=supTabsHtml(allGroups,supStockGroup,g=>`${g} (${supData.items.filter(i=>supGroupOf(i.category)===g).length})`,g=>supData.items.filter(i=>supGroupOf(i.category)===g&&isLow(i)).length);
+    if(useTabs){$('supGroupTabs').innerHTML=supTabsHtml(allGroups,supStockGroup,g=>`${g} (${supData.items.filter(i=>supGroupOf(vc(i))===g).length})`,g=>supData.items.filter(i=>supGroupOf(vc(i))===g&&isLow(i)).length);
       document.querySelectorAll('#supGroupTabs [data-sgroup]').forEach(b=>b.onclick=()=>{supStockGroup=b.dataset.sgroup;renderSupplies();});}
-    const items=supData.items.filter(i=>(!q||(i.name+' '+i.category).toLowerCase().includes(q))&&(!cf.value||i.category===cf.value)&&(!lowOnly||isLow(i))&&(!useTabs||supGroupOf(i.category)===supStockGroup));
+    const items=supData.items.filter(i=>(!q||(i.name+' '+i.category).toLowerCase().includes(q))&&(!cf.value||i.category===cf.value)&&(!lowOnly||isLow(i))&&(!useTabs||supGroupOf(vc(i))===supStockGroup));
     const lowN=supData.items.filter(isLow).length,outN=supData.items.filter(i=>i.active&&i.stock_mode!=='demand'&&i.quantity===0&&(i.low_at>0||i.full_qty>0)).length,demN=supData.items.filter(i=>i.active&&i.stock_mode==='demand').length;
     $('supStockSummary').innerHTML=`<span><b>${supData.items.filter(i=>i.active).length}</b> items</span><span class="${lowN?'warn':''}"><b>${lowN}</b> low</span><span class="${outN?'warn':''}"><b>${outN}</b> at zero</span>${demN?`<span><b>${demN}</b> on demand</span>`:''}`;
-    const shown=[...new Set(items.map(i=>i.category))].sort((a,b)=>supCatOrder(a)-supCatOrder(b)||a.localeCompare(b));let lastGroup=null;
+    const shown=[...new Set(items.map(vc))].sort((a,b)=>supCatOrder(a)-supCatOrder(b)||a.localeCompare(b));let lastGroup=null;
     const modeBtns=i=>`<span class="modeSw" role="group" aria-label="Stocking for ${esc(i.name)}"><button type="button" class="${i.stock_mode!=='demand'?'on':''}" data-sup-mode="${i.id}" data-mode="min">Min</button><button type="button" class="${i.stock_mode==='demand'?'on':''}" data-sup-mode="${i.id}" data-mode="demand">On demand</button></span>`;
-    $('supItemList').innerHTML=shown.map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!useTabs&&g&&g!==lastGroup?`<div class="supGroup">${esc(g)}</div>`:'';lastGroup=g;return head+`<div class="supCat">${esc(sub)}</div><div class="supItems">`+items.filter(i=>i.category===c).map(i=>{
+    $('supItemList').innerHTML=shown.map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!useTabs&&g&&g!==lastGroup?`<div class="supGroup">${esc(g)}</div>`:'';lastGroup=g;return head+`<div class="supCat">${esc(sub)}</div><div class="supItems">`+items.filter(i=>vc(i)===c).map(i=>{
       const begin=i.begin_qty??0,end=i.end_qty??i.quantity;
       const dem=i.stock_mode==='demand',ret=Number(i.returnable)?'<span class="retTag">Returnable</span>':'';
       if(dem)return `<div class="supItem demand${i.active?'':' off'}"><div class="supItemName"><b>${esc(i.name)}</b> ${ret}<span class="muted small">${esc(i.unit)} · not stocked, bought when asked${i.active?'':' · hidden from painters'}</span><span class="supQuick">${modeBtns(i)}</span></div><div class="supQty"><span class="demandTag">On demand</span></div><div class="supItemBtns"><button class="mini secondary" data-sup-edit="${i.id}" type="button">Edit</button><button class="mini secondary supDel" data-sup-del="${i.id}" type="button" aria-label="Delete ${esc(i.name)}">Delete</button></div></div>`;

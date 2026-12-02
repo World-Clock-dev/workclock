@@ -3,7 +3,10 @@ import { managerUnread, employeeUnread } from './chat.js';
 import { pendingVacationRequests, unseenVacationAnswers } from './vacreq.js';
 import { pendingBonusRequests, unseenBonusAnswers, managerReminders } from './performance.js';
 import { sql, sqlBatch, json, getManager, getEmployeeSession, requireSameOrigin, audit, nowIso, settingNumber } from './_db.js';
-import { catalogRows, plan as catalogPlan } from './_catalog.js';
+import { catalogRows, plan as catalogPlan, classify as classifyItem } from './_catalog.js';
+// Where an item shows on the pages: its own "Group · Sub-group", or, for older categories, the group its name belongs to.
+const viewCat = i => String(i.category || '').includes(' · ') ? i.category : (classifyItem(i.name) || `Other · ${i.category || 'Other'}`);
+const withView = list => list.map(i => ({ ...i, view_cat: viewCat(i) }));
 
 /* Tools & Supplies.
    Employees ask for supplies from their page; the manager sees the request in
@@ -359,7 +362,7 @@ async function employeeSide(req, res, emp) {
       const freeLeft = Object.fromEntries(UNIFORM_ITEMS.map(k => [k, Math.max(0, rules.limits[k] - used[k])]));
       return json(res, 200, { items: UNIFORM_ITEMS, sizes: UNIFORM_SIZES, prices: await uniformPrices(), freePeriod: rules.period, freeLimits: rules.limits, freeLeft, requests: await withUniformLines(ur) });
     }
-    const items = await sql`SELECT id,name,category,unit,returnable FROM supply_items WHERE active=1 AND deleted_at IS NULL ORDER BY category,name`;
+    const items = withView(await sql`SELECT id,name,category,unit,returnable FROM supply_items WHERE active=1 AND deleted_at IS NULL ORDER BY category,name`);
     const requests = await sql`SELECT id,status,note,manager_note,created_at,decided_at,approved_at FROM supply_requests WHERE employee_id=${emp.id} ORDER BY created_at DESC LIMIT 30`;
     const out = await withLines(requests);
     out.forEach(r => r.lines.forEach(l => { delete l.on_shelf; }));
@@ -554,7 +557,7 @@ async function managerSide(req, res, manager) {
     await addHistory(withL);
     const assignments = await sql`SELECT a.*,e.name AS employee_name,e.employment_status FROM supply_assignments a JOIN employees e ON e.id=a.employee_id
       WHERE a.status='assigned' OR a.returned_at>=${new Date(Date.now() - 400 * 86400000).toISOString()} ORDER BY a.delivered_at DESC LIMIT 1000`;
-    return json(res, 200, { items, requests: withL, log, pending: pending[0].n, approved: approvedN[0].n, low: await allLow(), assignments });
+    return json(res, 200, { items: withView(items), requests: withL, log, pending: pending[0].n, approved: approvedN[0].n, low: await allLow(), assignments });
   }
   if (!requireSameOrigin(req, res)) return;
 
