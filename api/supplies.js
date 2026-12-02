@@ -518,6 +518,21 @@ async function managerSide(req, res, manager) {
       return [s0, e0];
     };
     const [rs, re] = rng('req', 31), [ss, se] = rng('stock', 31), [ls, le] = rng('log', 31);
+    if (u.searchParams.get('replacePreview')) {
+      const items = await sql`SELECT id,name,category,quantity,returnable FROM supply_items WHERE deleted_at IS NULL`;
+      const p = catalogPlan(items), keep = new Set(p.matched.map(m => String(m.id)));
+      const n = async q => Number((await sql([q]))[0].n || 0);
+      return json(res, 200, {
+        items_now: items.length, catalog: catalogRows().length,
+        keep: p.matched.map(m => { const i = items.find(x => String(x.id) === String(m.id)); return { from: i.name, to: m.row.name, quantity: Number(i.quantity) }; }),
+        remove: items.filter(i => !keep.has(String(i.id))).map(i => ({ name: i.name, quantity: Number(i.quantity) })),
+        add: p.add.length,
+        stock_log: await n('SELECT count(*) AS n FROM supply_stock_log'),
+        requests: await n('SELECT count(*) AS n FROM supply_requests'),
+        open_requests: await n("SELECT count(*) AS n FROM supply_requests WHERE status IN ('pending','approved')"),
+        assignments: await n('SELECT count(*) AS n FROM supply_assignments')
+      });
+    }
     if (u.searchParams.get('catalogPreview')) {
       const p = catalogPlan(await sql`SELECT id,name,category,returnable FROM supply_items WHERE deleted_at IS NULL`);
       return json(res, 200, { add: p.add.length, recat: p.recat.length, addNames: p.add.slice(0, 400).map(a => `${a.category} › ${a.name}`), recatList: p.recat });
@@ -741,6 +756,27 @@ async function managerSide(req, res, manager) {
     await sql`INSERT INTO app_settings(key,value,updated_at) VALUES('supply_usage_avg_line',${String(v)},${nowIso()}) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`;
     await audit('manager', manager.id, 'supply_usage_avg_set', { value: v });
     return json(res, 200, { ok: true });
+  }
+  if (req.method === 'POST' && b.action === 'catalog_replace') { // the recommended list replaces the old one
+    if (b.confirm !== 'REPLACE') return json(res, 400, { error: 'Type REPLACE to confirm.' });
+    const clearStock = !!b.clearStock, clearRequests = !!b.clearRequests, now = nowIso();
+    const items = await sql`SELECT id,name,quantity,low_at,stock_mode FROM supply_items WHERE deleted_at IS NULL`;
+    const p = catalogPlan(items), keep = new Map(p.matched.map(m => [String(m.id), m.row]));
+    const stmts = [];
+    if (clearRequests) stmts.push(['DELETE FROM supply_request_lines'], ['DELETE FROM supply_custom_lines'], ['DELETE FROM supply_requests'], ['DELETE FROM supply_assignments']);
+    if (clearStock) stmts.push(['DELETE FROM supply_stock_log']);
+    // Items not on the new list go; with their history gone they are removed completely.
+    const gone = items.filter(i => !keep.has(String(i.id)));
+    for (const i of gone) stmts.push(clearRequests && clearStock ? ['DELETE FROM supply_items WHERE id=?', i.id] : ['UPDATE supply_items SET deleted_at=?,active=0 WHERE id=?', now, i.id]);
+    if (clearRequests && clearStock) stmts.push(['DELETE FROM supply_items WHERE deleted_at IS NOT NULL']);
+    // Items that match keep their count, minimum and On demand setting, under the new name and group.
+    for (const [id, r] of keep) stmts.push(['UPDATE supply_items SET name=?,category=?,unit=?,returnable=?,updated_at=? WHERE id=?', r.name, r.category, r.unit, r.returnable, now, Number(id)]);
+    for (const r of p.add) stmts.push(["INSERT OR IGNORE INTO supply_items(name,category,unit,quantity,low_at,full_qty,stock_mode,returnable,active,created_at,updated_at) VALUES(?,?,?,0,0,0,'min',?,1,?,?)", r.name, r.category, r.unit, r.returnable, now, now]);
+    // Fresh history starts from today's counts.
+    if (clearStock) for (const [id, r] of keep) { const i = items.find(x => String(x.id) === id); if (Number(i.quantity) > 0) stmts.push(['INSERT INTO supply_stock_log(item_id,item_name,change,quantity_after,reason,created_at) VALUES(?,?,?,?,?,?)', Number(id), r.name, Number(i.quantity), Number(i.quantity), 'Starting quantity', now]); }
+    for (let k = 0; k < stmts.length; k += 80) await sqlBatch(stmts.slice(k, k + 80));
+    await audit('manager', manager.id, 'supply_catalog_replaced', { kept: keep.size, removed: gone.map(i => i.name), added: p.add.length, clearStock, clearRequests });
+    return json(res, 200, { ok: true, kept: keep.size, removed: gone.length, added: p.add.length });
   }
   if (req.method === 'POST' && b.action === 'catalog_apply') { // organize with the recommended list
     const existing = await sql`SELECT id,name,category,returnable FROM supply_items WHERE deleted_at IS NULL`;

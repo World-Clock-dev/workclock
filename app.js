@@ -2381,6 +2381,30 @@
   /* Company equipment to return */
   let retTab='out';
   const RET_ST={assigned:'With the painter',returned_good:'Returned · good',returned_damaged:'Returned · damaged',lost:'Lost',not_returned:'Not returned',retired:'Retired',transferred:'Transferred'};
+  // The recommended list replaces the old one; optionally the old history is deleted (cannot be undone).
+  async function openSupReplace(){
+    let p;try{p=await api('/api/supplies?replacePreview=1');}catch(e){return toast(displayMessage(e.payload||e.message),'bad');}
+    let box=$('supReplacePanel');
+    if(!box){box=document.createElement('div');box.id='supReplacePanel';box.className='modalBack hide';box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');document.body.appendChild(box);}
+    const li=a=>a.map(x=>`<li>${x}</li>`).join('');
+    box.innerHTML=`<div class="modalCard"><h3>Replace with the recommended list</h3>
+      <p class="small">The list becomes the owner's organized list: <b>${p.catalog}</b> items in Consumables, Painting accessories and Tools &amp; equipment (apparel stays in Uniforms).</p>
+      <details><summary><b>${p.keep.length}</b> of your items match and are kept with their count (renamed)</summary><ul class="small">${li(p.keep.map(k=>`${esc(k.from)} → ${esc(k.to)} · ${k.quantity} in stock`))}</ul></details>
+      <details${p.remove.length?' open':''}><summary><b>${p.remove.length}</b> of your items are not on the list and will be removed</summary><ul class="small">${li(p.remove.map(r=>`${esc(r.name)}${r.quantity?` · <b>${r.quantity} in stock</b>`:''}`))}</ul></details>
+      <p class="small"><b>${p.add}</b> new items are added with 0 in stock.</p>
+      <h4>Old history</h4>
+      <label class="supCheck"><input type="checkbox" id="srStock" checked/> Delete the stock history (${p.stock_log} entries)</label>
+      <label class="supCheck"><input type="checkbox" id="srReq" checked/> Delete all supply requests (${p.requests}, of which ${p.open_requests} still open) and the equipment-to-return list (${p.assignments})</label>
+      <p class="small warnTxt">This cannot be undone. The usage chart starts again from zero when requests are deleted.</p>
+      <label>Type REPLACE to confirm<input id="srConfirm" autocomplete="off" placeholder="REPLACE"/></label>
+      <div class="muted small" id="srMsg"></div>
+      <div class="modalBtns"><button class="secondary" type="button" id="srCancel">Cancel</button><button class="danger" type="button" id="srGo">Replace list</button></div></div>`;
+    box.classList.remove('hide');
+    $('srCancel').onclick=()=>box.classList.add('hide');
+    $('srGo').onclick=async()=>{if($('srConfirm').value.trim()!=='REPLACE')return $('srMsg').textContent='Type REPLACE to confirm.';$('srGo').disabled=true;$('srMsg').textContent='Replacing…';
+      try{const r=await api('/api/supplies',{method:'POST',body:JSON.stringify({action:'catalog_replace',confirm:'REPLACE',clearStock:$('srStock').checked,clearRequests:$('srReq').checked})});box.classList.add('hide');toast(`Done: ${r.kept} kept, ${r.removed} removed, ${r.added} added.`);await loadSupplies();loadUsage();pollSupplies();}
+      catch(e){$('srMsg').textContent=displayMessage(e.payload||e.message);$('srGo').disabled=false;}};
+  }
   function renderReturns(){
     if(!$('retList'))return;
     const all=supData.assignments||[],q=($('retSearch').value||'').trim().toLowerCase();
@@ -2678,6 +2702,7 @@
       if(!p.add&&!p.recat)return toast('Your list already follows the recommended list.');
       if(!confirm(`Organize supplies with the recommended list?\n\n• ${p.add} new items will be added (stock 0, no alert until you set a minimum).\n• ${p.recat} of your items will move to the new groups (Consumables, Painting accessories, Tools & equipment) and get the returnable setting.\n\nYour quantities, history and requests stay the same. You can delete or edit any item afterwards.`))return;
       const r=await api('/api/supplies',{method:'POST',body:JSON.stringify({action:'catalog_apply'})});toast(`Done: ${r.added} added, ${r.moved} reorganized.`);await loadSupplies();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
+    $('supReplace').onclick=openSupReplace;
     $('usageAvgSave').onclick=async()=>{try{await api('/api/supplies',{method:'POST',body:JSON.stringify({action:'usage_avg',value:Number($('usageAvg').value)})});toast('Average line saved.');loadUsage();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
     $('supItemCancel').onclick=()=>$('supItemPanel').classList.add('hide');
     $('supItemSave').onclick=saveSupItem;

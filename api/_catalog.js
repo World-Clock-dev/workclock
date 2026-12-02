@@ -30,6 +30,12 @@ export const catalogRows = () => CATALOG.flatMap(([g, sub, unit, ret, names]) =>
 /* Words of a name for matching ("14-inch Roller handel" ~ "14-inch roller frame"). */
 const SYN = { handel: 'frame', handle: 'frame', paintbrush: 'brush', paintbrushes: 'brush', feet: 'ft', foot: 'ft', steps: 'step', in: 'inch' };
 const STOP = new Set(['the', 'a', 'of', 'and', 'for', 'painter', 'painters', 'paint', 's']);
+const ALIAS = {
+  'roller bucket screens': 'Roller grid', 'bucket grid': 'Roller grid', 'utility knife blades': 'Utility knife replacement blades',
+  'green delicate-surface tape': 'Delicate surface tape', 'rags': 'Cleaning rags', 'floor protection paper': 'Ram Board floor protection paper',
+  'masking plastic': 'Plastic covering – thin', 'plastic drop cloth': 'Plastic covering – heavy-duty', '6-feet ladder': '6-ft step ladder',
+  'disposable tray liner': 'Paint tray liners', 'mixing sticks': 'Paint mixing sticks'
+};
 export function words(name) {
   const s = String(name).toLowerCase().replace(/[“”″"]/g, ' inch ').replace(/(\d)\s*-\s*(inch|ft|in|gallon|step|steps|feet)/g, '$1 $2').replace(/(\d)(ft|in)\b/g, '$1 $2').replace(/[^a-z0-9.]+/g, ' ');
   const out = new Set();
@@ -71,8 +77,15 @@ export function classify(name) { const s = String(name).toLowerCase(); for (cons
 
 /* What "Organize with the recommended list" would do to the current items. */
 export function plan(existing) {
-  const rows = catalogRows(), live = existing.map(i => ({ ...i, w: words(i.name) }));
+  const rows = catalogRows();
+  // When two old items are the same thing, the one with stock is kept.
+  const live = existing.map(i => ({ ...i, w: words(i.name) })).sort((a, b) => Number(b.quantity || 0) - Number(a.quantity || 0));
   const add = [], matched = new Map(), done = new Set();
+  // Old names whose meaning the word match would get wrong.
+  for (const i of live) {
+    const to = ALIAS[String(i.name).toLowerCase().trim()]; if (!to) continue;
+    const r = rows.find(x => x.name === to && !done.has(x)); if (r) { matched.set(i.id, r); done.add(r); }
+  }
   // Same item already there: first identical words, then an existing name that is more specific.
   for (const pass of [1, 2]) for (const r of rows) {
     if (done.has(r)) continue;
@@ -87,5 +100,5 @@ export function plan(existing) {
     const ret = r ? r.returnable : to ? (/^Tools & equipment|Roller accessories|Reusable surface protection/.test(to) ? 1 : 0) : Number(i.returnable || 0);
     if ((to && to !== i.category) || ret !== Number(i.returnable || 0)) recat.push({ id: i.id, name: i.name, from: i.category, to: to || i.category, returnable: ret });
   }
-  return { add, recat };
+  return { add, recat, matched: [...matched.entries()].map(([id, r]) => ({ id, row: r })) };
 }

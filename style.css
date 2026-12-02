@@ -1255,3 +1255,5 @@ table.perfDays{min-width:0;width:100%}
 .guideWho{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.guideWho select{max-width:100%;min-width:0}
 .toolRow .supCheck{flex-wrap:wrap;max-width:100%}
 @media(max-width:560px){.perfRateIn{width:70px!important}}
+.warnTxt{color:#b91c1c;font-weight:700}#supReplacePanel ul{max-height:180px;overflow:auto;margin:6px 0}#supReplacePanel details{margin:8px 0}
+#supReplacePanel .supCheck{white-space:normal;align-items:flex-start;margin:8px 0}#supReplacePanel .supCheck input{margin-top:3px}#srGo{background:#dc2626;color:#fff;border-color:#dc2626}
