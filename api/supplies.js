@@ -145,6 +145,8 @@ async function ensureTables() {
   if (!cols.includes('stock_mode')) mig.push(["ALTER TABLE supply_items ADD COLUMN stock_mode TEXT NOT NULL DEFAULT 'min'"]);
   // Company property that must come back when the painter's job ends.
   if (!cols.includes('returnable')) mig.push(['ALTER TABLE supply_items ADD COLUMN returnable INTEGER NOT NULL DEFAULT 0']);
+  // The manager's own short list, shown to painters next to the full list.
+  if (!cols.includes('manager_list')) mig.push(['ALTER TABLE supply_items ADD COLUMN manager_list INTEGER NOT NULL DEFAULT 0']);
   const ucols = (await sql`SELECT name FROM pragma_table_info('uniform_request_lines')`).map(c => c.name);
   if (!ucols.includes('unit_price')) mig.push(['ALTER TABLE uniform_request_lines ADD COLUMN unit_price REAL']);
   // employee_seen = 0 once the manager decides, until the painter opens that page.
@@ -362,7 +364,7 @@ async function employeeSide(req, res, emp) {
       const freeLeft = Object.fromEntries(UNIFORM_ITEMS.map(k => [k, Math.max(0, rules.limits[k] - used[k])]));
       return json(res, 200, { items: UNIFORM_ITEMS, sizes: UNIFORM_SIZES, prices: await uniformPrices(), freePeriod: rules.period, freeLimits: rules.limits, freeLeft, requests: await withUniformLines(ur) });
     }
-    const items = withView(await sql`SELECT id,name,category,unit,returnable FROM supply_items WHERE active=1 AND deleted_at IS NULL ORDER BY category,name`);
+    const items = withView(await sql`SELECT id,name,category,unit,returnable,manager_list FROM supply_items WHERE active=1 AND deleted_at IS NULL ORDER BY category,name`);
     const requests = await sql`SELECT id,status,note,manager_note,created_at,decided_at,approved_at FROM supply_requests WHERE employee_id=${emp.id} ORDER BY created_at DESC LIMIT 30`;
     const out = await withLines(requests);
     out.forEach(r => r.lines.forEach(l => { delete l.on_shelf; }));
@@ -540,7 +542,7 @@ async function managerSide(req, res, manager) {
       const p = catalogPlan(await sql`SELECT id,name,category,returnable FROM supply_items WHERE deleted_at IS NULL`);
       return json(res, 200, { add: p.add.length, recat: p.recat.length, addNames: p.add.slice(0, 400).map(a => `${a.category} › ${a.name}`), recatList: p.recat });
     }
-    const items = await sql`SELECT i.id,i.name,i.category,i.unit,i.quantity,i.low_at,i.full_qty,i.stock_mode,i.returnable,i.active,i.updated_at,
+    const items = await sql`SELECT i.id,i.name,i.category,i.unit,i.quantity,i.low_at,i.full_qty,i.stock_mode,i.returnable,i.manager_list,i.active,i.updated_at,
         (SELECT g.quantity_after FROM supply_stock_log g WHERE g.item_id=i.id AND g.created_at<${ss} ORDER BY g.created_at DESC,g.id DESC LIMIT 1) AS begin_qty,
         (SELECT g.quantity_after FROM supply_stock_log g WHERE g.item_id=i.id AND g.created_at<${se} ORDER BY g.created_at DESC,g.id DESC LIMIT 1) AS end_qty,
         (SELECT COALESCE(sum(g.change),0) FROM supply_stock_log g WHERE g.item_id=i.id AND g.created_at>=${ss} AND g.created_at<${se} AND g.change>0) AS added,
@@ -576,6 +578,7 @@ async function managerSide(req, res, manager) {
     const lowAt = demand ? 0 : b.low_at === undefined && old ? old.low_at : wholeNumber(b.low_at ?? 0, 0, MAX_QTY);
     const active = b.active === undefined ? (old ? !!old.active : true) : !!b.active;
     const returnable = b.returnable === undefined ? (old ? Number(old.returnable || 0) : 0) : (b.returnable ? 1 : 0);
+    const managerList = b.manager_list === undefined ? (old ? Number(old.manager_list || 0) : 0) : (b.manager_list ? 1 : 0);
     // Full stock = 100%. Left blank, it follows the quantity entered.
     let fullQty = demand ? 0 : b.full_qty === undefined || b.full_qty === '' || b.full_qty === null ? (old && old.full_qty ? old.full_qty : quantity) : wholeNumber(b.full_qty, 0, MAX_QTY);
     if (fullQty === null) return json(res, 400, { error: 'Full stock must be a whole number, 0 or more.' });
@@ -586,12 +589,12 @@ async function managerSide(req, res, manager) {
     const now = nowIso();
     try {
       let row;
-      if (isNew) row = (await sql`INSERT INTO supply_items(name,category,unit,quantity,low_at,full_qty,stock_mode,returnable,active,created_at,updated_at) VALUES(${name},${category},${unit},${quantity},${lowAt},${fullQty},${stockMode},${returnable},${active},${now},${now}) RETURNING id`)[0];
-      else await sql`UPDATE supply_items SET name=${name},category=${category},unit=${unit},quantity=${quantity},low_at=${lowAt},full_qty=${fullQty},stock_mode=${stockMode},returnable=${returnable},active=${active},updated_at=${now} WHERE id=${id}`;
+      if (isNew) row = (await sql`INSERT INTO supply_items(name,category,unit,quantity,low_at,full_qty,stock_mode,returnable,manager_list,active,created_at,updated_at) VALUES(${name},${category},${unit},${quantity},${lowAt},${fullQty},${stockMode},${returnable},${managerList},${active},${now},${now}) RETURNING id`)[0];
+      else await sql`UPDATE supply_items SET name=${name},category=${category},unit=${unit},quantity=${quantity},low_at=${lowAt},full_qty=${fullQty},stock_mode=${stockMode},returnable=${returnable},manager_list=${managerList},active=${active},updated_at=${now} WHERE id=${id}`;
       const itemId = isNew ? Number(row.id) : id;
       const change = quantity - (old ? old.quantity : 0);
       if (change !== 0) await sql`INSERT INTO supply_stock_log(item_id,item_name,change,quantity_after,reason,created_at) VALUES(${itemId},${name},${change},${quantity},${isNew ? 'Starting quantity' : demand ? 'Changed to On demand' : 'Quantity set by manager'},${now})`;
-      await audit('manager', manager.id, isNew ? 'supply_item_created' : 'supply_item_updated', { item_id: itemId, name, quantity, change, active, stock_mode: stockMode, returnable });
+      await audit('manager', manager.id, isNew ? 'supply_item_created' : 'supply_item_updated', { item_id: itemId, name, quantity, change, active, stock_mode: stockMode, returnable, manager_list: managerList });
       return json(res, 200, { ok: true, id: itemId });
     } catch (e) {
       if (e.code === '23505') return json(res, 400, { error: 'An item with this name already exists.' });

@@ -24,7 +24,13 @@ export default async function handler(req, res) {
       if (wh) return json(res, 200, { history: await wageHistory(wh) });
       const rows = await sql`SELECT id,name,title,email,hourly_wage,active,employment_status,(pin_hash IS NOT NULL) AS has_pin FROM employees
         ORDER BY CASE employment_status WHEN 'active' THEN 0 WHEN 'vacation' THEN 1 ELSE 2 END, name`;
-      return json(res, 200, { employees: rows });
+      // How long each person has worked here (job start date, else first shift) and raises still to come.
+      const extra = new Map(rows.map(r => [String(r.id), {}]));
+      try { for (const r of await sql`SELECT employee_id,start_date FROM employee_records`) if (extra.has(String(r.employee_id))) extra.get(String(r.employee_id)).start_date = r.start_date || null; } catch {}
+      for (const r of await sql`SELECT employee_id,MIN(clock_in) AS first FROM shifts GROUP BY employee_id`) if (extra.has(String(r.employee_id))) extra.get(String(r.employee_id)).first_shift = r.first;
+      try { const today = new Date().toISOString().slice(0, 10);
+        for (const r of await sql`SELECT employee_id,effective_date,hourly_wage FROM wage_history WHERE effective_date>${today} ORDER BY effective_date`) { const x = extra.get(String(r.employee_id)); if (x && !x.next_raise) x.next_raise = { date: r.effective_date, wage: Number(r.hourly_wage) }; } } catch {}
+      return json(res, 200, { employees: rows.map(r => ({ ...r, ...extra.get(String(r.id)) })) });
     }
     if (req.method === 'POST') {
       const b=req.body||{}, name=String(b.name||'').trim().replace(/\s+/g,' '), wage=validWage(b.wage??0), pin=validPin(b.pin), email=validEmail(b.email), title=validTitle(b.title);

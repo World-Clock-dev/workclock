@@ -270,6 +270,7 @@
     supReturnable:['return when job ends','devolver al terminar'],supHoldT:['Company equipment you have','Equipo de la empresa que usted tiene'],supHoldB:['Return these to the company when your job ends.','Devuelva esto a la empresa cuando termine su trabajo.'],supHoldSince:['since {d}','desde {d}'],
     epTapBar:['Tap a bar to see the details.','Toque una barra para ver el detalle.'],epS_clock:['Clock-in','Entrada'],epS_hours:['Hours','Horas'],epS_loc:['Location','Lugar'],epS_eval:['Evaluation','Evaluación'],epS_abs:['Attendance','Asistencia'],epS_qual:['Quality','Calidad'],epLvlGood:['Very good (90%+)','Muy bien (90%+)'],epLvlMid:['OK (60–89%)','Regular (60–89%)'],epLvlLow:['Needs work (under 60%)','Por mejorar (menos de 60%)'],epPtsPossible:['points possible','puntos posibles'],
     epSug_clock:['{n} day(s) this month you did not clock in between 7:55 and 8:10.','{n} día(s) este mes no marcó entrada entre 7:55 y 8:10.'],epSug_hours:['{n} day(s) your paid hours were not between 7.70 and 8.15 (you average {a} h a day).','{n} día(s) sus horas pagadas no estuvieron entre 7.70 y 8.15 (promedia {a} h por día).'],epSug_loc:['{n} clock-out(s) were outside the job area.','{n} salida(s) fueron fuera del área del trabajo.'],epSug_eval:['Your manager evaluation is {v} of 25.','Su evaluación del gerente es {v} de 25.'],epSug_abs:['An absence without notice was recorded this month.','Este mes se registró una ausencia sin aviso.'],epSug_qual:['A complaint or touch-up was recorded this month.','Este mes se registró una queja o un retoque.'],
+    supMgrList:['Manager list','Lista del gerente'],supFullList:['Full list','Lista completa'],
     navPerf:['Performance','Desempeño'],perfTitle:['My Performance','Mi desempeño'],perfMonthly:['Monthly','Mensual'],perfYearly:['Yearly','Anual'],
     perfHowTitle:['How your score works (tap to read)','Cómo funciona su puntaje (toque para leer)'],
     perfR1:['Manager evaluation: up to 30%.','Evaluación del gerente: hasta 30%.'],
@@ -700,7 +701,7 @@
   const supStatusText=st=>({pending:t('supWaiting'),approved:t('supApproved'),given:t('supGiven'),rejected:t('supRejected'),cancelled:t('supCancelled')}[st]||st);
   const supErr=e=>{const c=e.payload?.code;return c==='SUPPLY_EMPTY'?t('supPickSome'):c==='SUPPLY_TOO_MANY'?t('supTooMany'):c==='SUPPLY_GONE'?t('supGone'):c==='SUPPLY_QTY'?t('supQty'):c==='SUPPLY_HANDLED'?t('supHandled'):displayMessage(e.payload||e.message);};
   async function loadEmpSupplies(){try{supEmp=await api('/api/supplies?mine=1&seen=1');empCounts.supplies=0;setEmpCounts();for(const id of [...supCart.keys()])if(!supEmp.items.some(i=>String(i.id)===id))supCart.delete(id);renderEmpSupplies();}catch(e){if(e.status===401)return;$('empSupMsg').textContent=supErr(e);}}
-  const supOpenCats=new Set();let supEmpGroup=null;
+  const supOpenCats=new Set();let supEmpGroup=null,supEmpList=null;
   function renderEmpSupplies(){
     if(!$('empSupItems'))return;
     const q=($('empSupSearch').value||'').trim().toLowerCase();
@@ -710,14 +711,21 @@
     const pick=i=>{const n=supCart.get(String(i.id))||0;return `<div class="supPick${n?' on':''}"><div class="supPickName"><b>${esc(supT(i.name))}</b><span>${esc(supT(i.unit))}${Number(i.returnable)?` · <em class="retTag">${esc(t('supReturnable'))}</em>`:''}</span></div><div class="supStep"><button type="button" data-sup-dec="${i.id}" aria-label="${esc(t('supLess'))}"${n?'':' disabled'}>−</button><input data-sup-qty="${i.id}" inputmode="numeric" value="${n||''}" placeholder="0" aria-label="${esc(supT(i.name))}"/><button type="button" data-sup-inc="${i.id}" aria-label="${esc(t('supMore'))}">+</button></div></div>`;};
     const grouped=cats.some(c=>c.includes(' · '));
     const groups=[...new Set(supEmp.items.map(i=>supGroupOf(vc(i))))].sort((a,b)=>supCatOrder(a+' · ')-supCatOrder(b+' · ')||a.localeCompare(b));
-    const tabs=grouped&&!q&&groups.length>1;
+    // Two lists: the manager's short list, or the full list (by type).
+    const mlCount=supEmp.items.filter(i=>Number(i.manager_list)).length;
+    if(!mlCount)supEmpList='full';else if(!supEmpList)supEmpList='manager';
+    const ml=supEmpList==='manager'&&!q;
+    $('empSupListPick').classList.toggle('hide',!mlCount||!!q);
+    if(mlCount){$('empSupListPick').innerHTML=`<button type="button" role="tab" class="segTab${supEmpList==='manager'?' on':''}" data-slist="manager">★ ${esc(t('supMgrList'))} <small>(${mlCount})</small></button><button type="button" role="tab" class="segTab${supEmpList==='full'?' on':''}" data-slist="full">${esc(t('supFullList'))} <small>(${supEmp.items.length})</small></button>`;
+      document.querySelectorAll('[data-slist]').forEach(b=>b.onclick=()=>{supEmpList=b.dataset.slist;renderEmpSupplies();});}
+    const tabs=grouped&&!q&&!ml&&groups.length>1;
     if(!groups.includes(supEmpGroup))supEmpGroup=groups[0];
     $('empSupTabs').classList.toggle('hide',!tabs);
     if(tabs){$('empSupTabs').innerHTML=supTabsHtml(groups,supEmpGroup,g=>supT(g==='Other'?'Other':g),g=>supEmp.items.filter(i=>supGroupOf(vc(i))===g&&supCart.get(String(i.id))).length);
       document.querySelectorAll('#empSupTabs [data-sgroup]').forEach(b=>b.onclick=()=>{supEmpGroup=b.dataset.sgroup;renderEmpSupplies();$('empSupTabs').scrollIntoView({block:'nearest'});});}
-    $('empSupItems').innerHTML=cats.filter(c=>!tabs||supGroupOf(c)===supEmpGroup).map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!tabs&&g&&g!==lastG?`<div class="supGroup">${esc(supT(g))}</div>`:'';lastG=g;const list=items.filter(i=>vc(i)===c);
+    $('empSupItems').innerHTML=cats.filter(c=>(!tabs||supGroupOf(c)===supEmpGroup)&&(!ml||items.some(i=>vc(i)===c&&Number(i.manager_list)))).map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!tabs&&g&&g!==lastG?`<div class="supGroup">${esc(supT(g))}</div>`:'';lastG=g;const list=items.filter(i=>vc(i)===c&&(!ml||Number(i.manager_list)));
       if(!grouped)return `<div class="supCat">${esc(supT(c))}</div>`+list.map(pick).join('');
-      const picked=list.filter(i=>supCart.get(String(i.id))).length,open=q||picked||supOpenCats.has(c);
+      const picked=list.filter(i=>supCart.get(String(i.id))).length,open=q||picked||ml||supOpenCats.has(c);
       return head+`<details class="supSub" data-sup-cat="${esc(c)}"${open?' open':''}><summary><b>${esc(supT(sub))}</b><span class="muted small">${list.length}${picked?` · ${picked} ✓`:''}</span></summary>${list.map(pick).join('')}</details>`;}).join('')||`<div class="dashEmpty">${esc(supEmp.items.length?t('supNoMatch'):t('supNoItems'))}</div>`;
     document.querySelectorAll('details[data-sup-cat]').forEach(d=>d.ontoggle=()=>{d.open?supOpenCats.add(d.dataset.supCat):supOpenCats.delete(d.dataset.supCat);});
     const hold=supEmp.holding||[];if($('empSupHold'))$('empSupHold').innerHTML=hold.length?`<div class="perfImprove"><b>${esc(t('supHoldT'))}</b><div class="small">${esc(t('supHoldB'))}</div><ul>${hold.map(h=>`<li><b>${Number(h.qty)} × ${esc(supT(h.item_name))}</b> <span class="muted small">${esc(t('supHoldSince',{d:fmtYmd(String(h.since).slice(0,10))}))}</span></li>`).join('')}</ul></div>`:'';
@@ -1153,8 +1161,42 @@
     const q=($('empSearch').value||'').trim().toLowerCase();
     const list=managerPeople.filter(p=>statusOfP(p)===empTab).filter(p=>!q||[p.name,p.title,p.email].some(v=>String(v||'').toLowerCase().includes(q))).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     const notes={active:'Working and able to clock in.',vacation:'Still employed — they can clock in if they come in.',terminated:'Cannot sign in. Every shift, hour and earning stays on record and in Reports.'};
-    $('empList').innerHTML=`<p class="muted small empNote">${notes[empTab]}</p>`+(list.map(p=>{const st=statusOfP(p);return `<button class="empRow status-${st}" data-emp-open="${p.id}" type="button"><span class="avatar">${esc(initials(p.name))}</span><span class="empMain"><b>${esc(p.name)}</b><span>${esc(p.title||'No title')}${p.email?' · '+esc(p.email):''}</span></span><span class="empWage">$${Number(p.hourly_wage).toFixed(2)}<small>/h</small></span><span class="statusBadge ${st}">${esc(statusText(st))}</span><span class="pinState ${p.has_pin?'ok':'need'}">${p.has_pin?'PIN set':'PIN needed'}</span><svg aria-hidden="true" class="chev" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>`;}).join('')||`<div class="dashEmpty">${q?'No employees match your search.':'Nobody in this group.'}</div>`);
+    $('empList').innerHTML=`<p class="muted small empNote">${notes[empTab]}</p>`+(list.map(p=>{const st=statusOfP(p),ten=tenureText(p);return `<div class="empRowWrap"><button class="empRow status-${st}" data-emp-open="${p.id}" type="button"><span class="avatar">${esc(initials(p.name))}</span><span class="empMain"><b>${esc(p.name)}</b><span>${esc(p.title||'No title')}${p.email?' · '+esc(p.email):''}</span>${ten?`<span class="tenure">${esc(ten)}</span>`:''}${p.next_raise?`<span class="nextRaise">Raise to $${Number(p.next_raise.wage).toFixed(2)}/h on ${esc(fmtYmd(p.next_raise.date))}</span>`:''}</span><span class="empWage">$${Number(p.hourly_wage).toFixed(2)}<small>/h</small></span><span class="statusBadge ${st}">${esc(statusText(st))}</span><span class="pinState ${p.has_pin?'ok':'need'}">${p.has_pin?'PIN set':'PIN needed'}</span><svg aria-hidden="true" class="chev" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>${st!=='terminated'?`<button class="mini secondary raiseBtn" type="button" data-raise="${p.id}">Give a raise</button>`:''}</div>`;}).join('')||`<div class="dashEmpty">${q?'No employees match your search.':'Nobody in this group.'}</div>`);
+    document.querySelectorAll('[data-raise]').forEach(b=>b.onclick=()=>openRaise(managerPeople.find(p=>String(p.id)===b.dataset.raise)));
     document.querySelectorAll('[data-emp-open]').forEach(b=>b.onclick=()=>openEmpPanel(managerPeople.find(p=>String(p.id)===String(b.dataset.empOpen))));
+  }
+  // "Working here 10 months" from the job start date, else the first shift.
+  // Employees page: one tab for people, one for their records.
+  function setEmpPage(pg){
+    document.querySelectorAll('[data-emp-page]').forEach(b=>{const on=b.dataset.empPage===pg;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on));});
+    $('empPeopleCard').classList.toggle('hide',pg!=='people');$('empRecordsCard').classList.toggle('hide',pg!=='records');
+    // The detail sections that open from the people tab stay with it.
+    if(pg==='records')loadRecords();
+  }
+  function tenureText(p){
+    const from=p.start_date||(p.first_shift?String(p.first_shift).slice(0,10):null);if(!from)return '';
+    const a=new Date(from+'T12:00:00'),b=new Date();let m=(b.getFullYear()-a.getFullYear())*12+(b.getMonth()-a.getMonth());if(b.getDate()<a.getDate())m--;
+    if(m<0)return `Starts ${fmtYmd(from)}`;
+    const y=Math.floor(m/12),r=m%12,parts=[];if(y)parts.push(`${y} year${y===1?'':'s'}`);if(r||!y)parts.push(m<1?'less than a month':`${r} month${r===1?'':'s'}`);
+    return `Working here ${parts.join(' ')} · since ${fmtYmd(from)}${p.start_date?'':' (first shift)'}`;
+  }
+  // Raise: new hourly rate from a chosen date; days before keep the old rate.
+  function openRaise(p){
+    if(!p)return;let box=$('raisePanel');
+    if(!box){box=document.createElement('div');box.id='raisePanel';box.className='modalBack hide';box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');document.body.appendChild(box);}
+    box.innerHTML=`<div class="modalCard"><h3>Give a raise · ${esc(p.name)}</h3><p class="muted small">Now <b>$${Number(p.hourly_wage).toFixed(2)}/h</b>. The new rate starts on the day you choose; days before keep the old rate in Weekly Paid Hours, reports and bonuses.</p>
+      <div class="formGrid two empForm"><label>New hourly rate ($)<input id="rzWage" type="number" min="0" step="0.25" inputmode="decimal" value="${Number(p.hourly_wage).toFixed(2)}"/></label><label>Starts on<input id="rzFrom" type="date" value="${iso(new Date())}"/></label><label style="grid-column:1/-1">Note (optional)<input id="rzNote" maxlength="200" placeholder="e.g. yearly raise"/></label></div>
+      <div class="muted small" id="rzMsg"></div><div class="modalBtns"><button class="secondary" type="button" id="rzCancel">Cancel</button><button class="primary" type="button" id="rzSave">Save raise</button></div></div>`;
+    box.classList.remove('hide');$('rzWage').select();
+    $('rzCancel').onclick=()=>box.classList.add('hide');
+    $('rzSave').onclick=async()=>{const w=Number($('rzWage').value),d=$('rzFrom').value;
+      if(!Number.isFinite(w)||w<=0)return $('rzMsg').textContent='Enter the new hourly rate.';if(!d)return $('rzMsg').textContent='Choose the day it starts.';
+      if(Math.round(w*100)===Math.round(Number(p.hourly_wage)*100))return $('rzMsg').textContent='That is the current rate.';
+      $('rzSave').disabled=true;$('rzMsg').textContent='Saving…';
+      try{await api('/api/employees',{method:'PATCH',body:JSON.stringify({id:Number(p.id),wage:w,title:p.title||'',email:p.email||'',effectiveDate:d,wageNote:$('rzNote').value.trim()})});
+        box.classList.add('hide');toast(`${p.name}: $${w.toFixed(2)}/h from ${fmtYmd(d)}.`);await loadPeople();mgrRender();
+        if(!$('empPanel').classList.contains('hide')&&$('empPanel').dataset.id===String(p.id)){const q=managerPeople.find(x=>String(x.id)===String(p.id));if(q)$('epWage').value=Number(q.hourly_wage).toFixed(2);loadWageHist(p.id);}}
+      catch(e){$('rzMsg').textContent=displayMessage(e.payload||e.message);$('rzSave').disabled=false;}};
   }
   function openEmpPanel(p){
     const isNew=!p;$('empPanel').dataset.id=p?p.id:'';
@@ -1168,6 +1210,7 @@
     $('empPanelDelete').classList.toggle('hide',isNew);
     $('epRateBox').classList.toggle('hide',isNew);$('epWageLabel').textContent=isNew?'Hourly wage ($)':'Hourly wage now ($)';$('epWageFrom').value=iso(new Date());$('epWageNote').value='';$('epWageHist').innerHTML='';
     if(!isNew)loadWageHist(p.id);
+    $('epRaiseBtn').onclick=()=>openRaise(managerPeople.find(x=>String(x.id)===String(p&&p.id)));
     $('epStart').value='';$('epEnd').value='';$('epEndReason').value='';
     if(!isNew)api(`/api/records?id=${p.id}`).then(j=>{const r=j.record||{};$('epStart').value=r.start_date||'';$('epEnd').value=r.termination_date||'';$('epEndReason').value=r.termination_reason||'';}).catch(()=>{});
     $('empPanel').classList.remove('hide');(isNew?$('epName'):$('epTitle')).focus();
@@ -1778,7 +1821,7 @@
   const REC_LABEL={full_name:'name',dob:'birth date',address:'address',phone:'phone',ssn_last4:'SSN',emergency_name:'emergency contact',emergency_phone:'emergency phone',emergency_relation:'relation',license:'licence photo'};
   async function loadRecChanges(){
     try{const c=(await api('/api/records?changes=1')).changes||[];
-      $('recChangesWrap').classList.toggle('hide',!c.length);$('recChangesCount').textContent=c.length;
+      $('recChangesWrap').classList.toggle('hide',!c.length);$('recChangesCount').textContent=c.length;if($('recTabBadge')){$('recTabBadge').textContent=c.length;$('recTabBadge').classList.toggle('hide',!c.length);}
       $('recChanges').innerHTML=c.map(x=>`<div class="recChange"><div><b>${esc(x.name)}</b> · ${esc(x.label)}<div class="small">${x.field==='license'?`<button type="button" class="mini secondary" data-chg-photo="${x.id}">See new photo</button>`:`<span class="muted">${esc(x.from==null||x.from===''?'(empty)':x.field==='dob'?fmtYmd(x.from):x.from)}</span> → <b>${esc(x.to==null||x.to===''?'(empty)':x.field==='dob'?fmtYmd(x.to):x.to)}</b>`}</div><div class="muted small">asked ${esc(supWhen(x.created_at))}</div></div><div class="supItemBtns"><button type="button" class="mini secondary" data-chg-no="${x.id}">Reject</button><button type="button" class="mini primary" data-chg-yes="${x.id}">Approve</button></div></div>`).join('');
       const decide=async(id,decision)=>{try{await api('/api/records',{method:'PATCH',body:JSON.stringify({action:'change_decide',id:Number(id),decision})});toast(decision==='approve'?'Change approved.':'Change rejected.');loadRecChanges();loadRecords();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
       $('recChanges').querySelectorAll('[data-chg-yes]').forEach(b=>b.onclick=()=>decide(b.dataset.chgYes,'approve'));
@@ -1798,7 +1841,8 @@
     $('recTitle').textContent=e.name;$('recSub').textContent=r.updated_at?`Last updated ${supWhen(r.updated_at)} by ${r.updated_by||'—'}.`:'No details yet. The employee can fill them in under My Info.';
     const v=(id,val)=>{$(id).value=val??'';};
     v('rFull',r.full_name||e.name);v('rDob',r.dob);v('rAddr',r.address);v('rPhone',r.phone);v('rEmail',r.email||e.email);v('rEmName',r.emergency_name);v('rEmPhone',r.emergency_phone);v('rEmRel',r.emergency_relation);
-    v('rStart',r.start_date);v('rTermDate',r.termination_date);v('rTermReason',r.termination_reason);v('rOpening',r.vacation_opening_hours||'');v('rSsn','');v('rLic','');
+    v('rStart',r.start_date);v('rTermDate',r.termination_date);v('rTermReason',r.termination_reason);v('rOpening',r.vacation_opening_hours||'');v('rSsn','');v('rLic','');recLicRemove=false;
+    $('rSsn').classList.add('hide');$('rSsnChange').classList.remove('hide');$('rSsnChange').textContent=r.ssn_masked?'Change SSN':'Add SSN';$('rLicPick').textContent=r.has_license?'Replace photo':'Add photo';$('rLicRemove').classList.toggle('hide',!r.has_license);
     $('rStatus').value=statusText(e.employment_status||'active');
     $('rSsnShown').textContent=r.ssn_masked||'Not entered';$('rSsnReveal').classList.toggle('hide',!r.ssn_masked);
     $('rLicState').textContent=r.has_license?`On file (${supWhen(r.license_updated_at)})`:'None';$('rLicView').classList.toggle('hide',!r.has_license);
@@ -1807,18 +1851,23 @@
   }
   async function saveRecord(){
     const body={employeeId:Number(recCurrent.id),dob:$('rDob').value,address:$('rAddr').value,phone:$('rPhone').value,email:$('rEmail').value,emergency_name:$('rEmName').value,emergency_phone:$('rEmPhone').value,emergency_relation:$('rEmRel').value,start_date:$('rStart').value,termination_date:$('rTermDate').value,termination_reason:$('rTermReason').value,vacation_opening_hours:$('rOpening').value||0};
-    if($('rSsn').value.trim()){if($('rSsn').value.replace(/\D/g,'').length!==9)return $('recMsg').textContent='The SSN must have 9 digits.';body.ssn=$('rSsn').value;}
-    if(recLicData)body.license=recLicData;
+    const recErr=(msg,field)=>{$('recMsg').textContent=msg;toast(msg,'bad');if(field){field.scrollIntoView({block:'center',behavior:'smooth'});field.focus();}};
+    if(!$('rSsn').classList.contains('hide')&&$('rSsn').value.trim()){if($('rSsn').value.replace(/\D/g,'').length!==9)return recErr('The SSN must have 9 digits. Fix it, or tap Cancel next to the SSN to leave it as it is.',$('rSsn'));body.ssn=$('rSsn').value;}
+    if(recLicData)body.license=recLicData;else if(recLicRemove)body.license_remove=true;
     $('recMsg').textContent='Saving…';
     try{await api('/api/records',{method:'PATCH',body:JSON.stringify(body)});$('recPanel').classList.add('hide');toast('Record saved.');await loadRecords();}
-    catch(e){$('recMsg').textContent=displayMessage(e.payload||e.message);}
+    catch(e){const m=displayMessage(e.payload||e.message);$('recMsg').textContent=m;toast(m,'bad');}
   }
+  let recLicRemove=false;
   function initRecords(){
     $('recSearch').oninput=renderRecords;$('recMissing').onchange=renderRecords;$('recShowTerm').onchange=renderRecords;
     $('recCancel').onclick=()=>$('recPanel').classList.add('hide');$('recSave').onclick=saveRecord;
     $('rSsnReveal').onclick=async()=>{try{const j=await api(`/api/records?id=${recCurrent.id}&ssn=1`);$('rSsnShown').textContent=j.ssn||'Not entered';$('rSsnReveal').classList.add('hide');}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
     $('rLicView').onclick=async()=>{try{const j=await api(`/api/records?id=${recCurrent.id}&license=1`);if(j.image){$('rLicImg').src=j.image;$('rLicImg').classList.remove('hide');$('rLicImg').scrollIntoView({block:'nearest'});}}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
-    $('rLic').onchange=async()=>{const f=$('rLic').files[0];if(!f)return;try{recLicData=await shrinkImage(f);$('rLicImg').src=recLicData;$('rLicImg').classList.remove('hide');$('rLicState').textContent='New photo ready to save';}catch{toast('That file could not be read as a photo.','bad');}};
+    $('rSsnChange').onclick=()=>{const on=$('rSsn').classList.contains('hide');$('rSsn').classList.toggle('hide',!on);$('rSsn').value='';$('rSsnChange').textContent=on?'Cancel':(recCurrent?.record?.ssn_masked?'Change SSN':'Add SSN');if(on)$('rSsn').focus();};
+    $('rLicPick').onclick=()=>$('rLic').click();
+    $('rLicRemove').onclick=()=>{if(!confirm('Remove the licence photo? It is deleted when you tap Save.'))return;recLicRemove=true;recLicData=null;$('rLicImg').classList.add('hide');$('rLicState').textContent='Will be removed when you save';$('rLicRemove').classList.add('hide');$('rLicPick').textContent='Add photo';};
+    $('rLic').onchange=async()=>{const f=$('rLic').files[0];if(!f)return;recLicRemove=false;try{recLicData=await shrinkImage(f);$('rLicImg').src=recLicData;$('rLicImg').classList.remove('hide');$('rLicState').textContent='New photo ready to save';}catch{toast('That file could not be read as a photo.','bad');}};
   }
   /* ---- Manager: Performance ---- */
   /* ---- Performance explanation (owner's rules, Dec 2026), English and Spanish ---- */
@@ -2362,21 +2411,24 @@
     const vc=i=>i.view_cat||i.category;
     const allGroups=[...new Set(supData.items.map(i=>supGroupOf(vc(i))))].sort((a,b)=>supCatOrder(a+' · ')-supCatOrder(b+' · ')||a.localeCompare(b));
     const useTabs=allGroups.some(g=>SUP_GROUPS.includes(g))&&!q&&!cf.value&&!lowOnly;
-    if(!allGroups.includes(supStockGroup))supStockGroup=allGroups[0];
+    allGroups.unshift('★');
+    if(!allGroups.includes(supStockGroup))supStockGroup=supData.items.some(i=>Number(i.manager_list))?'★':allGroups[1];
     $('supGroupTabs').classList.toggle('hide',!useTabs);
-    if(useTabs){$('supGroupTabs').innerHTML=supTabsHtml(allGroups,supStockGroup,g=>`${g} (${supData.items.filter(i=>supGroupOf(vc(i))===g).length})`,g=>supData.items.filter(i=>supGroupOf(vc(i))===g&&isLow(i)).length);
+    if(useTabs){$('supGroupTabs').innerHTML=supTabsHtml(allGroups,supStockGroup,g=>g==='★'?`★ Manager list (${supData.items.filter(i=>Number(i.manager_list)).length})`:`${g} (${supData.items.filter(i=>supGroupOf(vc(i))===g).length})`,g=>supData.items.filter(i=>(g==='★'?Number(i.manager_list):supGroupOf(vc(i))===g)&&isLow(i)).length);
       document.querySelectorAll('#supGroupTabs [data-sgroup]').forEach(b=>b.onclick=()=>{supStockGroup=b.dataset.sgroup;renderSupplies();});}
-    const items=supData.items.filter(i=>(!q||(i.name+' '+i.category).toLowerCase().includes(q))&&(!cf.value||i.category===cf.value)&&(!lowOnly||isLow(i))&&(!useTabs||supGroupOf(vc(i))===supStockGroup));
+    const items=supData.items.filter(i=>(!q||(i.name+' '+i.category).toLowerCase().includes(q))&&(!cf.value||i.category===cf.value)&&(!lowOnly||isLow(i))&&(!useTabs||(supStockGroup==='★'?Number(i.manager_list):supGroupOf(vc(i))===supStockGroup)));
     const lowN=supData.items.filter(isLow).length,outN=supData.items.filter(i=>i.active&&i.stock_mode!=='demand'&&i.quantity===0&&(i.low_at>0||i.full_qty>0)).length,demN=supData.items.filter(i=>i.active&&i.stock_mode==='demand').length;
     $('supStockSummary').innerHTML=`<span><b>${supData.items.filter(i=>i.active).length}</b> items</span><span class="${lowN?'warn':''}"><b>${lowN}</b> low</span><span class="${outN?'warn':''}"><b>${outN}</b> at zero</span>${demN?`<span><b>${demN}</b> on demand</span>`:''}`;
     const shown=[...new Set(items.map(vc))].sort((a,b)=>supCatOrder(a)-supCatOrder(b)||a.localeCompare(b));let lastGroup=null;
-    const modeBtns=i=>`<span class="modeSw" role="group" aria-label="Stocking for ${esc(i.name)}"><button type="button" class="${i.stock_mode!=='demand'?'on':''}" data-sup-mode="${i.id}" data-mode="min">Min</button><button type="button" class="${i.stock_mode==='demand'?'on':''}" data-sup-mode="${i.id}" data-mode="demand">On demand</button></span>`;
+    const star=i=>`<button type="button" class="mlBtn${Number(i.manager_list)?' on':''}" data-sup-ml="${i.id}" aria-pressed="${!!Number(i.manager_list)}">${Number(i.manager_list)?'★ In Manager list':'☆ Manager list'}</button>`;
+    const modeBtns=i=>star(i)+`<span class="modeSw" role="group" aria-label="Stocking for ${esc(i.name)}"><button type="button" class="${i.stock_mode!=='demand'?'on':''}" data-sup-mode="${i.id}" data-mode="min">Min</button><button type="button" class="${i.stock_mode==='demand'?'on':''}" data-sup-mode="${i.id}" data-mode="demand">On demand</button></span>`;
     $('supItemList').innerHTML=shown.map(c=>{const [g,sub]=c.includes(' · ')?c.split(' · '):[null,c];const head=!useTabs&&g&&g!==lastGroup?`<div class="supGroup">${esc(g)}</div>`:'';lastGroup=g;return head+`<div class="supCat">${esc(sub)}</div><div class="supItems">`+items.filter(i=>vc(i)===c).map(i=>{
       const begin=i.begin_qty??0,end=i.end_qty??i.quantity;
       const dem=i.stock_mode==='demand',ret=Number(i.returnable)?'<span class="retTag">Returnable</span>':'';
       if(dem)return `<div class="supItem demand${i.active?'':' off'}"><div class="supItemName"><b>${esc(i.name)}</b> ${ret}<span class="muted small">${esc(i.unit)} · not stocked, bought when asked${i.active?'':' · hidden from painters'}</span><span class="supQuick">${modeBtns(i)}</span></div><div class="supQty"><span class="demandTag">On demand</span></div><div class="supItemBtns"><button class="mini secondary" data-sup-edit="${i.id}" type="button">Edit</button><button class="mini secondary supDel" data-sup-del="${i.id}" type="button" aria-label="Delete ${esc(i.name)}">Delete</button></div></div>`;
-      return `<div class="supItem${isLow(i)?' low':''}${i.quantity===0&&i.active&&(i.low_at>0||i.full_qty>0)?' zero':''}${i.active?'':' off'}"><div class="supItemName"><b>${esc(i.name)}</b> ${ret}<span class="muted small">${esc(i.unit)}${i.full_qty?` · full ${i.full_qty} · ${supPct(i)}%`:''}${i.active?'':' · hidden from painters'}</span><span class="supQuick">${modeBtns(i)}<label class="minIn">Keep at least <input type="number" min="0" step="1" inputmode="numeric" value="${i.low_at||''}" placeholder="0" data-sup-min="${i.id}" aria-label="Minimum to keep of ${esc(i.name)}"/></label></span><span class="supPeriod">Start <b>${begin}</b> · <span class="pos">+${i.added||0}</span> · <span class="neg">−${i.removed||0}</span> · End <b>${end}</b></span></div><div class="supQty"><b>${i.quantity}</b><span>${isLow(i)?'Low':i.quantity===0&&i.active&&(i.low_at>0||i.full_qty>0)?'None left':'in stock now'}</span></div><div class="supItemBtns"><button class="mini secondary" data-sup-edit="${i.id}" type="button">Edit</button><button class="mini secondary supDel" data-sup-del="${i.id}" type="button" aria-label="Delete ${esc(i.name)}">Delete</button></div></div>`;}).join('')+`</div>`;}).join('')||`<div class="dashEmpty">No items match.</div>`;
+      return `<div class="supItem${isLow(i)?' low':''}${i.quantity===0&&i.active&&(i.low_at>0||i.full_qty>0)?' zero':''}${i.active?'':' off'}"><div class="supItemName"><b>${esc(i.name)}</b> ${ret}<span class="muted small">${esc(i.unit)}${i.full_qty?` · full ${i.full_qty} · ${supPct(i)}%`:''}${i.active?'':' · hidden from painters'}</span><span class="supQuick">${modeBtns(i)}<label class="minIn">Keep at least <input type="number" min="0" step="1" inputmode="numeric" value="${i.low_at||''}" placeholder="0" data-sup-min="${i.id}" aria-label="Minimum to keep of ${esc(i.name)}"/></label></span><span class="supPeriod">Start <b>${begin}</b> · <span class="pos">+${i.added||0}</span> · <span class="neg">−${i.removed||0}</span> · End <b>${end}</b></span></div><div class="supQty"><b>${i.quantity}</b><span>${isLow(i)?'Low':i.quantity===0&&i.active&&(i.low_at>0||i.full_qty>0)?'None left':'in stock now'}</span></div><div class="supItemBtns"><button class="mini secondary" data-sup-edit="${i.id}" type="button">Edit</button><button class="mini secondary supDel" data-sup-del="${i.id}" type="button" aria-label="Delete ${esc(i.name)}">Delete</button></div></div>`;}).join('')+`</div>`;}).join('')||`<div class="dashEmpty">${useTabs&&supStockGroup==='★'?'Your Manager list is empty. Open a type tab and tap ☆ Manager list on the items you want painters to see first, or tap + Add item.':'No items match.'}</div>`;
     const quick=async(id,body,msg)=>{try{await api('/api/supplies',{method:'PATCH',body:JSON.stringify({action:'item',id:Number(id),...body})});toast(msg);await loadSupplies();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
+    document.querySelectorAll('[data-sup-ml]').forEach(b=>b.onclick=()=>{const it=supData.items.find(i=>String(i.id)===b.dataset.supMl);if(!it)return;const on=!Number(it.manager_list);quick(it.id,{manager_list:on},on?`${it.name} added to the Manager list.`:`${it.name} removed from the Manager list.`);});
     document.querySelectorAll('[data-sup-mode]').forEach(b=>b.onclick=()=>{const it=supData.items.find(i=>String(i.id)===b.dataset.supMode);if(!it||it.stock_mode===b.dataset.mode)return;
       if(b.dataset.mode==='demand'&&it.quantity>0&&!confirm(`Make ${it.name} On demand? Its stock count (${it.quantity}) goes to 0 and it gets no low alert.`))return;
       quick(it.id,{stock_mode:b.dataset.mode},b.dataset.mode==='demand'?`${it.name}: On demand.`:`${it.name}: kept in stock. Set the minimum.`);});
@@ -2701,7 +2753,7 @@
     $('supItemTitle').textContent=isNew?'Add item':'Update item';
     $('supItemSub').textContent=isNew?'Painters will see it in their supplies list.':`Last changed ${supWhen(it.updated_at)}. Changing the quantity is recorded in Stock History.`;
     $('siName').value=it?.name||'';$('siCat').value=it?.category||($('supCatFilter').value||'');$('siUnit').value=it?.unit||'Piece';
-    $('siQty').value=it?it.quantity:'';$('siFull').value=it&&it.full_qty?it.full_qty:'';$('siMin').value=it&&it.low_at?it.low_at:'';setSiMode(it?.stock_mode==='demand'?'demand':'min');$('supItemDelete').classList.toggle('hide',isNew);$('siActive').value=!it||it.active?'1':'0';$('siReturnable').value=it&&Number(it.returnable)?'1':'0';
+    $('siQty').value=it?it.quantity:'';$('siFull').value=it&&it.full_qty?it.full_qty:'';$('siMin').value=it&&it.low_at?it.low_at:'';setSiMode(it?.stock_mode==='demand'?'demand':'min');$('supItemDelete').classList.toggle('hide',isNew);$('siActive').value=!it||it.active?'1':'0';$('siReturnable').value=it&&Number(it.returnable)?'1':'0';$('siManagerList').value=it&&Number(it.manager_list)?'1':(!it&&supStockGroup==='★'?'1':'0');
     $('supItemMsg').textContent='';$('supItemSave').textContent=isNew?'Add item':'Save';
     $('supItemPanel').classList.remove('hide');(isNew?$('siName'):$('siQty')).focus();
   }
@@ -2713,7 +2765,7 @@
   document.querySelectorAll('[data-si-mode]').forEach(b=>b.onclick=()=>setSiMode(b.dataset.siMode));
   async function saveSupItem(){
     const id=$('supItemPanel').dataset.id,isNew=!id,msg=$('supItemMsg');
-    const body={action:'item',name:$('siName').value.trim(),category:$('siCat').value.trim(),unit:$('siUnit').value.trim(),quantity:Number($('siQty').value||0),full_qty:$('siFull').value===''?'':Number($('siFull').value),low_at:Number($('siMin').value||0),active:$('siActive').value==='1',returnable:$('siReturnable').value==='1',stock_mode:$('siMode').dataset.mode||'min'};
+    const body={action:'item',name:$('siName').value.trim(),category:$('siCat').value.trim(),unit:$('siUnit').value.trim(),quantity:Number($('siQty').value||0),full_qty:$('siFull').value===''?'':Number($('siFull').value),low_at:Number($('siMin').value||0),active:$('siActive').value==='1',returnable:$('siReturnable').value==='1',manager_list:$('siManagerList').value==='1',stock_mode:$('siMode').dataset.mode||'min'};
     if(body.stock_mode==='demand'){body.quantity=0;body.low_at=0;body.full_qty='';}
     if(!body.name)return msg.textContent='Enter an item name.';
     if(!Number.isInteger(body.quantity)||body.quantity<0)return msg.textContent='Quantity must be a whole number, 0 or more.';
@@ -2735,11 +2787,6 @@
     document.querySelectorAll('[data-ret-tab]').forEach(b=>b.onclick=()=>{retTab=b.dataset.retTab;renderReturns();});
     $('retSearch').oninput=()=>supData&&renderReturns();
     $('supLowShow').onclick=()=>{$('supLowOnly').checked=true;const ts=$('toggleSupStock'),bs=$('supStockBody');if(bs.classList.contains('hide'))ts.click();renderSupplies();bs.scrollIntoView({behavior:'smooth',block:'start'});};
-    $('supOrganize').onclick=async()=>{try{const p=await api('/api/supplies?catalogPreview=1');
-      if(!p.add&&!p.recat)return toast('Your list already follows the recommended list.');
-      if(!confirm(`Organize supplies with the recommended list?\n\n• ${p.add} new items will be added (stock 0, no alert until you set a minimum).\n• ${p.recat} of your items will move to the new groups (Consumables, Painting accessories, Tools & equipment) and get the returnable setting.\n\nYour quantities, history and requests stay the same. You can delete or edit any item afterwards.`))return;
-      const r=await api('/api/supplies',{method:'POST',body:JSON.stringify({action:'catalog_apply'})});toast(`Done: ${r.added} added, ${r.moved} reorganized.`);await loadSupplies();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
-    $('supReplace').onclick=openSupReplace;
     $('usageAvgSave').onclick=async()=>{try{await api('/api/supplies',{method:'POST',body:JSON.stringify({action:'usage_avg',value:Number($('usageAvg').value)})});toast('Average line saved.');loadUsage();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
     $('supItemCancel').onclick=()=>$('supItemPanel').classList.add('hide');
     $('supItemSave').onclick=saveSupItem;
@@ -2846,6 +2893,7 @@ const collapse=(btn,body,showText='Show',hideText='Minimize')=>{const b=$(body),
     initSettingsTabs();
     initTileLinks();
     $('empSearch').oninput=renderPeople;
+    document.querySelectorAll('[data-emp-page]').forEach(b=>b.onclick=()=>setEmpPage(b.dataset.empPage));
     document.querySelectorAll('[data-emp-tab]').forEach(b=>b.onclick=()=>{empTab=b.dataset.empTab;renderPeople();});
     $('addEmpBtn').onclick=()=>openEmpPanel(null);
     $('empPanelCancel').onclick=closeEmpPanel;

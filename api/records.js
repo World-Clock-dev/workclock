@@ -86,6 +86,7 @@ async function save(id, b, who, managerFields) {
   sets.slice(1).forEach(([k]) => strings.push(',' + k + '='));
   strings.push(' WHERE employee_id='); strings.push('');
   await sql(strings, ...sets.map(([, v]) => v), id);
+  if (managerFields && b.license_remove) await sql`DELETE FROM employee_files WHERE employee_id=${id} AND kind='license'`;
   if (b.license !== undefined && b.license) {
     const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(b.license));
     if (!m) return 'The licence photo must be a JPG, PNG or WEBP image.';
@@ -205,7 +206,7 @@ export default async function handler(req, res) {
       const id = Number(b.employeeId); if (!Number.isInteger(id) || id <= 0) return json(res, 400, { error: 'Choose an employee.' });
       if (!(await sql`SELECT id FROM employees WHERE id=${id}`).length) return json(res, 404, { error: 'Employee not found.' });
       const err = await save(id, b, 'manager', true); if (err) return json(res, 400, { error: err });
-      await audit('manager', manager.id, 'record_updated', { employee_id: id, ssn: !!b.ssn, license: !!b.license });
+      await audit('manager', manager.id, 'record_updated', { employee_id: id, ssn: !!b.ssn, license: !!b.license, license_removed: !!b.license_remove });
       return json(res, 200, { ok: true, record: await readRecord(id) });
     }
     return json(res, 405, { error: 'Method not allowed' });
