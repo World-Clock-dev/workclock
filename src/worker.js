@@ -27,6 +27,7 @@ import records from '../api/records.js';
 import performance from '../api/performance.js';
 import company from '../api/company.js';
 import chat from '../api/chat.js';
+import rooms from '../api/rooms.js';
 import upload from '../api/upload.js';
 import vacreq from '../api/vacreq.js';
 import { bindFiles } from '../api/_files.js';
@@ -49,6 +50,7 @@ export const ROUTES = {
   'performance': performance,
   'company': company,
   'chat': chat,
+  'rooms': rooms,
   'upload': upload,
   'vacreq': vacreq,
 };

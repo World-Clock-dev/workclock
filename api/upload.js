@@ -2,6 +2,7 @@ import { sql, json, getManager, getEmployeeSession, requireSameOrigin, audit, no
 import { FILE_TYPES, putBlob, deleteBlob, maxUpload, safeName } from './_files.js';
 import { ensureCompany } from './company.js';
 import { ensureChat, addMessage } from './chat.js';
+import { addRoomMessage, dmRoom } from './rooms.js';
 
 /* POST /api/upload?kind=...  with the file itself as the request body
    (Content-Type = the file's type). Sending the raw file instead of base64
@@ -44,6 +45,15 @@ export default async function handler(req, res) {
       return json(res, 200, { ok: true, id });
     }
 
+    if (kind === 'room') { // photo or PDF in the team group or a painter-to-painter chat
+      const room = String(q('room') || ''), who = manager ? { kind: 'manager', id: Number(manager.id) } : { kind: 'employee', id: Number(emp.id) };
+      const dm = /^dm:(\d+):(\d+)$/.exec(room);
+      if (room !== 'team' && !(dm && !manager && [Number(dm[1]), Number(dm[2])].includes(who.id) && room === dmRoom(dm[1], dm[2]))) return json(res, 403, { error: 'You cannot send files here.' });
+      if (FILE_TYPES[mime] !== 'img' && FILE_TYPES[mime] !== 'pdf') return json(res, 400, { error: 'Send a photo or a PDF.' });
+      const key = await putBlob(bytes, mime);
+      const id = await addRoomMessage(room, who, { blob_key: key, filename, mime, size });
+      return json(res, 200, { ok: true, id });
+    }
     if (!manager) return json(res, 403, { error: 'Only the manager can upload this.' });
     await ensureCompany();
 

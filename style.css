@@ -1306,3 +1306,37 @@ button.vbar.on .vbarName{text-decoration:underline}
 .listPick+.supGroupTabs{margin-top:6px}
 .mlBtn{background:#fff;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;color:var(--muted)}
 .mlBtn.on{background:#fef3c7;border-color:#f59e0b;color:#92400e}
+/* Seven top tiles: 4 + 3 on wide screens */
+.stats.seven{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:900px){.stats.seven{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.attTile{cursor:pointer}.attTile small{display:block;font-size:11px;margin-top:2px}
+.attTile.warnTile{border-color:#fcd34d;background:#fffbeb}.attTile.warnTile strong{color:#b45309}
+/* Notification bell */
+.bellWrap{position:relative;display:flex;align-items:center;margin-right:8px}
+.bellBtn{position:relative;width:44px;height:44px;border-radius:12px;background:rgba(255,255,255,.08);color:#fff;display:grid;place-items:center;padding:0;border:1px solid rgba(255,255,255,.14)}
+.bellBtn svg{width:22px;height:22px}
+.bellBtn:hover{background:rgba(255,255,255,.16)}
+.bellCount{position:absolute;top:-5px;right:-5px;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:#ef4444;color:#fff;font-size:11px;font-weight:900;display:grid;place-items:center;border:2px solid #111}
+.bellPanel{position:absolute;top:52px;left:0;width:min(380px,calc(100vw - 24px));max-height:min(70vh,560px);overflow:auto;background:#fff;color:var(--text);border-radius:16px;box-shadow:0 18px 50px rgba(15,23,42,.28);border:1px solid var(--line);z-index:60;padding:8px}
+.bellHead{display:flex;justify-content:space-between;align-items:center;padding:6px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.bellList{display:grid;gap:4px}
+.bellItem{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:#fff;border:1px solid transparent;border-radius:12px;padding:10px;color:var(--text)}
+.bellItem:hover{background:#f8fafc;border-color:var(--line)}
+.bellItem.new{background:#fff7ed}.bellItem.new .bellText b::after{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:#f97316;margin-left:6px;vertical-align:middle}
+.bellIcon{width:34px;height:34px;flex:none;border-radius:10px;background:#f1f5f9;display:grid;place-items:center;font-size:17px}
+.bellItem.warn .bellIcon{background:#fef3c7}.bellItem.bad .bellIcon{background:#fee2e2}
+.bellText{flex:1;display:grid;gap:2px;min-width:0}.bellText b{font-size:14px}.bellText small{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bellGo{color:var(--muted);font-size:20px}
+.bellEmpty{padding:24px;text-align:center;color:var(--muted)}
+@media(max-width:560px){.bellPanel{position:fixed;top:76px;left:12px;right:12px;width:auto}.bellBtn{width:40px;height:40px}}
+/* Group and painter chats */
+.groupAv{font-size:20px;background:#fff7ed!important}
+.chatName{display:block;font-size:12px;font-weight:900;color:#c2410c;margin-bottom:2px}.chatName.mgr{color:#1d4ed8}
+.chatListLabel{font-size:12px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:14px 4px 6px}
+.pairChats{border-top:1px solid var(--line);margin-top:8px}.pairChats summary{cursor:pointer;padding:12px 10px;font-weight:800;font-size:13px}
+.eRoomList{max-height:none}
+#eChatConv .chatPaneHead{display:flex;align-items:center;gap:10px;margin-bottom:8px}#eChatConv .chatBack{display:grid}
+.chatMeta .seenBy{color:#2563eb;font-weight:800;font-size:11px;margin-left:2px}
+.bellPanel{position:fixed!important;right:auto!important;z-index:200}
+@media(max-width:600px){#supGroupTabs{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}}
+#supCatFilter{max-width:100%;min-width:0;width:auto;flex:1 1 180px}

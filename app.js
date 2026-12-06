@@ -271,6 +271,7 @@
     epTapBar:['Tap a bar to see the details.','Toque una barra para ver el detalle.'],epS_clock:['Clock-in','Entrada'],epS_hours:['Hours','Horas'],epS_loc:['Location','Lugar'],epS_eval:['Evaluation','Evaluación'],epS_abs:['Attendance','Asistencia'],epS_qual:['Quality','Calidad'],epLvlGood:['Very good (90%+)','Muy bien (90%+)'],epLvlMid:['OK (60–89%)','Regular (60–89%)'],epLvlLow:['Needs work (under 60%)','Por mejorar (menos de 60%)'],epPtsPossible:['points possible','puntos posibles'],
     epSug_clock:['{n} day(s) this month you did not clock in between 7:55 and 8:10.','{n} día(s) este mes no marcó entrada entre 7:55 y 8:10.'],epSug_hours:['{n} day(s) your paid hours were not between 7.70 and 8.15 (you average {a} h a day).','{n} día(s) sus horas pagadas no estuvieron entre 7.70 y 8.15 (promedia {a} h por día).'],epSug_loc:['{n} clock-out(s) were outside the job area.','{n} salida(s) fueron fuera del área del trabajo.'],epSug_eval:['Your manager evaluation is {v} of 25.','Su evaluación del gerente es {v} de 25.'],epSug_abs:['An absence without notice was recorded this month.','Este mes se registró una ausencia sin aviso.'],epSug_qual:['A complaint or touch-up was recorded this month.','Este mes se registró una queja o un retoque.'],
     supMgrList:['Manager list','Lista del gerente'],supFullList:['Full list','Lista completa'],
+    chatListHelp:['Write to your manager, to the whole team, or to one coworker. You can send photos too.','Escriba a su gerente, a todo el equipo o a un compañero. También puede enviar fotos.'],chatMgrCanRead:['Your manager can read the chats between painters.','Su gerente puede leer los chats entre pintores.'],chatMgr:['Manager','Gerente'],chatMgrSub:['Private messages with your manager','Mensajes privados con su gerente'],chatTeam:['Team group','Grupo del equipo'],chatTeamSub:['All painters and the manager','Todos los pintores y el gerente'],chatCoworkers:['Coworkers','Compañeros'],chatStart:['Tap to start a chat','Toque para empezar un chat'],chatYou:['You','Usted'],chatDmSub:['Private chat between painters. Your manager can read it.','Chat privado entre pintores. Su gerente puede leerlo.'],chatEmptyRoom:['No messages yet. Write the first one below.','Aún no hay mensajes. Escriba el primero abajo.'],chatSeenBy:['Seen by {n}','Visto por {n}'],chatBackLbl:['Back','Atrás'],
     navPerf:['Performance','Desempeño'],perfTitle:['My Performance','Mi desempeño'],perfMonthly:['Monthly','Mensual'],perfYearly:['Yearly','Anual'],
     perfHowTitle:['How your score works (tap to read)','Cómo funciona su puntaje (toque para leer)'],
     perfR1:['Manager evaluation: up to 30%.','Evaluación del gerente: hasta 30%.'],
@@ -793,7 +794,7 @@
   }
   async function pollEmpCounts(){
     if(managerMode||!employeeIdentity)return;
-    try{const j=await api('/api/supplies?mine=1&count=1');const pg=empPage();
+    try{const j=await api('/api/supplies?mine=1&count=1');const pg=empPage();j.chat=Number(j.chat||0)+Number(j.rooms||0); // manager + team + coworkers
       if(empCountsKnown){if(j.supplies>empCountsKnown.supplies&&pg!=='supplies')toast(t('supUpdated'));if(j.uniforms>empCountsKnown.uniforms&&pg!=='uniforms')toast(t('uniUpdated'));if((j.chat||0)>(empCountsKnown.chat||0)&&pg!=='messages')toast(t('chatNew'));if((j.vacation||0)>(empCountsKnown.vacation||0)&&pg!=='vacation')toast(t('vrUpdated'));if((j.bonus||0)>(empCountsKnown.bonus||0)&&pg!=='performance')toast(t('epReqAnswered'));}
       empCountsKnown={supplies:j.supplies,uniforms:j.uniforms,chat:j.chat||0,vacation:j.vacation||0,bonus:j.bonus||0};
       if(pg==='vacation'&&j.vacation)loadEmpVacReq();
@@ -971,12 +972,64 @@
       html+=`<div class="chatRow ${mine?'mine':'theirs'}" data-mid="${m.id}"><div class="chatBubble">${m.broadcast?`<span class="chatAllTag">${esc(L('all'))}</span>`:''}${file}${m.body?`<div class="chatText">${esc(m.body).replace(/\n/g,'<br>')}</div>`:''}<div class="chatMeta">${esc(d.toLocaleTimeString(loc,{hour:'numeric',minute:'2-digit'}))}${mine?` <span class="tick${m.seen_at?' seen':''}" title="${esc(m.seen_at?L('seen'):L('sent'))}" aria-label="${esc(m.seen_at?L('seen'):L('sent'))}">${m.seen_at?'✓✓':'✓'}</span>`:''}</div></div></div>`;}
     return html;
   }
+  /* Group and painter-to-painter chats (/api/rooms). readers = how far each other person has read. */
+  function roomBubbles(msgs,readers,o){
+    let day='',html='';const loc=o.loc||[],L=o.L,isDm=String(o.room).startsWith('dm:');
+    const dayName=d=>{const k=d.toDateString(),n=new Date();const y=new Date(n);y.setDate(n.getDate()-1);return k===n.toDateString()?L('today'):k===y.toDateString()?L('yesterday'):d.toLocaleDateString(loc,{weekday:'short',month:'short',day:'numeric'});};
+    let prev=null;
+    for(const m of msgs){const d=new Date(m.created_at),k=d.toDateString();if(k!==day){day=k;prev=null;html+=`<div class="chatDay"><span>${esc(dayName(d))}</span></div>`;}
+      const f=`/api/rooms?file=${m.id}${o.mine?'&mine=1':''}`,file=Number(m.has_file)?(String(m.mime||'').startsWith('image/')?`<a href="${f}" target="_blank" rel="noopener"><img class="chatImg" alt="${esc(L('photo'))}" src="${f}" loading="lazy"/></a>`:`<a class="fileChip" href="${f}" target="_blank" rel="noopener">📄 ${esc(m.filename||'PDF')}</a>`):'';
+      const who=`${m.sender_kind}|${m.sender_id}`,showName=!m.mine&&(!isDm||o.readOnly)&&who!==prev;prev=who;
+      let tick='';
+      if(m.mine){const seenBy=readers.filter(r=>r.last_read>=m.id);
+        tick=` <span class="tick${seenBy.length?' seen':''}" title="${esc(seenBy.length?(isDm?L('seen'):seenBy.map(r=>r.name).join(', ')):L('sent'))}">${seenBy.length?'✓✓':'✓'}</span>${!isDm&&seenBy.length?` <span class="seenBy" title="${esc(seenBy.map(r=>r.name).join(', '))}">${esc(L('seenBy').replace('{n}',seenBy.length))}</span>`:''}`;}
+      html+=`<div class="chatRow ${m.mine?'mine':'theirs'}" data-mid="${m.id}"><div class="chatBubble">${showName?`<span class="chatName${m.sender_kind==='manager'?' mgr':''}">${esc(m.sender_kind==='manager'?L('manager'):m.name)}</span>`:''}${file}${m.body?`<div class="chatText">${esc(m.body).replace(/\n/g,'<br>')}</div>`:''}<div class="chatMeta">${esc(d.toLocaleTimeString(loc,{hour:'numeric',minute:'2-digit'}))}${tick}</div></div></div>`;}
+    return html;
+  }
   const chatAutoGrow=el=>{el.style.height='auto';el.style.height=Math.min(140,el.scrollHeight)+'px';};
   /* ---- Employee: messages ---- */
-  let eChatMsgs=[],eChatTimer=null;
-  const eChatL=k=>t({today:'chatToday',yesterday:'chatYesterday',all:'chatAll',seen:'chatSeen',sent:'chatSent',photo:'chatPhoto'}[k]);
+  let eChatMsgs=[],eChatTimer=null,eConv=null,eRooms=[],eRoomMsgs=[],eRoomReaders=[],eMgrUnread=0;
+  const eChatL=k=>t({today:'chatToday',yesterday:'chatYesterday',all:'chatAll',seen:'chatSeen',sent:'chatSent',photo:'chatPhoto',seenBy:'chatSeenBy',manager:'chatMgr'}[k]);
+  // Messages page: a list (manager, team group, coworkers); tap one to open it.
+  async function loadEmpRooms(){
+    try{const [r,c]=await Promise.all([api('/api/rooms?list=1&mine=1'),api('/api/supplies?count=1&mine=1').catch(()=>({}))]);eRooms=r.rooms||[];eMgrUnread=Number(c.chat||0);renderEmpRooms();}
+    catch(e){if(e.status!==401)$('eRoomList').innerHTML=`<div class="dashEmpty">${esc(displayMessage(e.payload||e.message))}</div>`;}
+  }
+  function renderEmpRooms(){
+    const row=(key,title,sub,unread,when,icon)=>`<button type="button" class="chatThread${unread?' unread':''}" data-econv="${esc(key)}"><span class="avatar${icon?' groupAv':''}">${icon||esc(initials(title))}</span><span class="chatThreadMain"><b>${esc(title)}</b><span class="muted small">${esc(sub)}</span></span><span class="chatThreadSide">${when?`<span class="muted small">${esc(chatShortWhen(when))}</span>`:''}${unread?`<span class="navCount">${unread}</span>`:''}</span></button>`;
+    const team=eRooms.find(r=>r.room==='team');
+    $('eRoomList').innerHTML=row('manager',t('chatMgr'),t('chatMgrSub'),eMgrUnread,null,'👔')
+      +(team?row('team',t('chatTeam'),team.last_text?`${team.last_from}: ${team.last_text}`:t('chatTeamSub'),team.unread,team.last_at,'👥'):'')
+      +`<div class="chatListLabel">${esc(t('chatCoworkers'))}</div>`
+      +eRooms.filter(r=>r.room!=='team').map(r=>row(r.room,r.title,r.last_text?(r.last_from===employeeIdentity?.name?t('chatYou')+': ':'')+r.last_text:t('chatStart'),r.unread,r.last_at)).join('');
+    $('eRoomList').querySelectorAll('[data-econv]').forEach(b=>b.onclick=()=>openEmpConv(b.dataset.econv));
+  }
+  function openEmpConv(key){
+    eConv=key;eChatMsgs=[];eRoomMsgs=[];$('eChatMsg').textContent='';
+    $('eChatListView').classList.add('hide');$('eChatConv').classList.remove('hide');
+    const r=eRooms.find(x=>x.room===key);
+    $('eChatWho').innerHTML=key==='manager'?`<b>${esc(t('chatMgr'))}</b><span class="muted small">${esc(t('chatHelp'))}</span>`:key==='team'?`<b>${esc(t('chatTeam'))}</b><span class="muted small">${esc(t('chatTeamSub'))}</span>`:`<b>${esc(r?r.title:'')}</b><span class="muted small">${esc(t('chatDmSub'))}</span>`;
+    $('eChatMsgs').innerHTML=`<div class="chatEmpty">…</div>`;
+    key==='manager'?loadEmpChat(true):loadEmpRoom(true);
+    setTimeout(()=>$('eChatInput').focus(),50);
+  }
+  function closeEmpConv(){eConv=null;$('eChatConv').classList.add('hide');$('eChatListView').classList.remove('hide');loadEmpRooms();}
+  async function loadEmpRoom(full){
+    const room=eConv;if(!room||room==='manager')return;
+    try{const after=!full&&eRoomMsgs.length?eRoomMsgs[eRoomMsgs.length-1].id:0;
+      const j=await api(`/api/rooms?mine=1&room=${encodeURIComponent(room)}${after?`&after=${after}`:''}`);if(room!==eConv)return;
+      const fresh=full||!after||!!j.messages?.length,before=JSON.stringify(eRoomReaders);
+      if(full||!after)eRoomMsgs=j.messages||[];else if(j.messages?.length)eRoomMsgs=eRoomMsgs.concat(j.messages);
+      eRoomReaders=j.readers||[];if(!fresh&&before===JSON.stringify(eRoomReaders))return;
+      const el=$('eChatMsgs'),atEnd=el.scrollHeight-el.scrollTop-el.clientHeight<60;
+      el.innerHTML=eRoomMsgs.length?roomBubbles(eRoomMsgs,eRoomReaders,{room,L:eChatL,loc:locale(),mine:true}):`<div class="chatEmpty">${esc(t('chatEmptyRoom'))}</div>`;
+      if(fresh||atEnd)el.scrollTop=el.scrollHeight;
+    }catch(e){if(e.status!==401)$('eChatMsg').textContent=displayMessage(e.payload||e.message);}
+  }
+  function startEmpChatTimer(){if(eChatTimer)return;let k=0;eChatTimer=setInterval(()=>{if(empPage()!=='messages'){clearInterval(eChatTimer);eChatTimer=null;return;}k++;if(eConv==='manager')loadEmpChat(false);else if(eConv)loadEmpRoom(false);else if(k%2===0)loadEmpRooms();},4000);}
   async function loadEmpChat(full){
     if(empPage()!=='messages'){clearInterval(eChatTimer);eChatTimer=null;return;}
+    if(eConv!=='manager'){startEmpChatTimer();return;}
     try{const after=!full&&eChatMsgs.length?eChatMsgs[eChatMsgs.length-1].id:0;
       const j=await api('/api/chat?mine=1'+(after?`&after=${after}`:''));
       const had=eChatMsgs.length;
@@ -985,7 +1038,7 @@
       if(!after||j.messages?.length||full)renderEmpChat(true);else if(ticked&&had)renderEmpChat(false);
       empCounts.chat=0;setEmpCounts();
     }catch(e){if(e.status!==401)$('eChatMsg').textContent=displayMessage(e.payload||e.message);}
-    if(!eChatTimer)eChatTimer=setInterval(()=>loadEmpChat(false),4000);
+    startEmpChatTimer();
   }
   function renderEmpChat(scroll){
     const el=$('eChatMsgs');el.innerHTML=eChatMsgs.length?chatBubbles(eChatMsgs,false,eChatL):`<div class="chatEmpty">${esc(t('chatEmptyEmp'))}</div>`;
@@ -994,16 +1047,18 @@
   async function sendEmpChat(e){
     e?.preventDefault();const inp=$('eChatInput'),text=inp.value.trim();if(!text)return;
     $('eChatSend').disabled=true;$('eChatMsg').textContent='';
-    try{await api('/api/chat?mine=1',{method:'POST',body:JSON.stringify({action:'send',body:text})});inp.value='';chatAutoGrow(inp);await loadEmpChat(false);}
+    try{if(eConv&&eConv!=='manager'){await api('/api/rooms?mine=1',{method:'POST',body:JSON.stringify({action:'send',room:eConv,body:text})});inp.value='';chatAutoGrow(inp);await loadEmpRoom(false);}
+      else{await api('/api/chat?mine=1',{method:'POST',body:JSON.stringify({action:'send',body:text})});inp.value='';chatAutoGrow(inp);await loadEmpChat(false);}}
     catch(err){$('eChatMsg').textContent=displayMessage(err.payload||err.message);}
     finally{$('eChatSend').disabled=false;inp.focus();}
   }
   function initEmpChat(){
+    $('eChatBack').onclick=closeEmpConv;
     $('eChatCompose').onsubmit=sendEmpChat;
     $('eChatInput').oninput=()=>chatAutoGrow($('eChatInput'));
     $('eChatInput').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!/Mobi|Android/i.test(navigator.userAgent)){e.preventDefault();sendEmpChat();}};
     $('eChatFile').onchange=async()=>{const f=$('eChatFile').files[0];if(!f)return;$('eChatMsg').textContent=t('chatSending');
-      try{await sendChatFile({kind:'chat',mine:1},f);$('eChatMsg').textContent='';await loadEmpChat(false);}catch(err){$('eChatMsg').textContent=displayMessage(err.payload||err.message);}finally{$('eChatFile').value='';}};
+      try{if(eConv&&eConv!=='manager'){await sendChatFile({kind:'room',room:eConv,mine:1},f);$('eChatMsg').textContent='';await loadEmpRoom(false);}else{await sendChatFile({kind:'chat',mine:1},f);$('eChatMsg').textContent='';await loadEmpChat(false);}}catch(err){$('eChatMsg').textContent=displayMessage(err.payload||err.message);}finally{$('eChatFile').value='';}};
   }
   // Photos are made smaller first.
   async function sendChatFile(params,f){
@@ -1054,8 +1109,8 @@
      es:{t:'Resumen semanal y pago',k:'horas semana ganado pagado descuento pago calendario',b:['El Resumen semanal muestra sus horas pagadas de cada día, el total de la semana y lo que ganó. Use ‹ › o el calendario para ver otras semanas.','Los recuadros de arriba muestran salidas rechazadas y días que esperan la aprobación de su gerente.','Si recibió un uniforme que usted paga, la semana también muestra “Descuento de uniforme” y “Pago de la semana” (lo que recibe después del descuento).']}},
     {id:'report',page:'clock',en:{t:'My Report',k:'report history months days earnings',b:['At the bottom of Time Clock, open My Report to see your working days, hours and earnings over a longer time.','Pick a quick range or choose a start and end date.']},
      es:{t:'Mi reporte',k:'reporte historial meses días ganancias',b:['Al final de Reloj, abra Mi reporte para ver sus días trabajados, horas y ganancias en un periodo más largo.','Elija un rango rápido o una fecha de inicio y de fin.']}},
-    {id:'supplies',page:'supplies',en:{t:'Requesting supplies',k:'supplies tape rollers brushes request materials not on the list tools return',b:['Open Supplies. Items are grouped (Consumables, Painting accessories, Tools & equipment): tap a group to open it, or search. Use + / − to choose how many.','Need something that is not on the list? Type it under “Something not on the list?” and tap Add.','Add a note if you like, then tap Send request. Your manager is notified.','Items marked “return when job ends” are company property. The ones you have are listed at the top; give them back when your job ends.']},
-     es:{t:'Pedir materiales',k:'materiales cinta rodillos brochas pedido no está en la lista herramientas devolver',b:['Abra Materiales. Los artículos están en grupos (Consumibles, Accesorios de pintura, Herramientas y equipo): toque un grupo para abrirlo, o busque. Use + / − para elegir cuántos.','¿Necesita algo que no está en la lista? Escríbalo en “¿Algo que no está en la lista?” y toque Agregar.','Agregue una nota si quiere y toque Enviar pedido. Se avisa a su gerente.','Lo marcado “devolver al terminar” es propiedad de la empresa. Lo que usted tiene aparece arriba; devuélvalo cuando termine su trabajo.']}},
+    {id:'supplies',page:'supplies',en:{t:'Requesting supplies',k:'supplies manager list full list request tools return',b:['Open Supplies and choose ★ Manager list (the items your manager picked) or Full list (every item, by type). Search finds anything.','Use + / − to choose how many. Something missing? Type it under “Something not on the list?” and tap Add.','Add a note if you like, then tap Send request.','Items marked “return when job ends” are company property; the ones you have are listed at the top.']},
+     es:{t:'Pedir materiales',k:'materiales lista del gerente lista completa pedido herramientas devolver',b:['Abra Materiales y elija ★ Lista del gerente (lo que eligió su gerente) o Lista completa (todo, por tipo). La búsqueda encuentra cualquier cosa.','Use + / − para elegir cuántos. ¿Falta algo? Escríbalo en “¿Algo que no está en la lista?” y toque Agregar.','Agregue una nota si quiere y toque Enviar pedido.','Lo marcado “devolver al terminar” es propiedad de la empresa; lo que usted tiene aparece arriba.']}},
     {id:'status',page:'supplies',en:{t:'Request status: Requested, Approved, Delivered',k:'status approved delivered rejected cancel requested waiting',b:['Requested: your manager has your request.','Approved: your manager accepted it and will hand it to you.','Delivered: you received it. It shows how many you got.','Rejected: not approved; your manager may leave a note explaining why.','While a request is still Requested, you can cancel it.']},
      es:{t:'Estado del pedido: Pedido, Aprobado, Entregado',k:'estado aprobado entregado rechazado cancelar pedido espera',b:['Pedido: su gerente tiene su pedido.','Aprobado: su gerente lo aceptó y se lo entregará.','Entregado: usted lo recibió. Muestra cuántos recibió.','Rechazado: no fue aprobado; su gerente puede dejar una nota explicando por qué.','Mientras un pedido esté en Pedido, puede cancelarlo.']}},
     {id:'uniforms',page:'uniforms',en:{t:'Uniforms, sizes and cost',k:'uniform shirt t-shirt trousers pants jacket hoodie size price cost deduction free paid limit left',b:['Open Uniforms and first choose Free (from the company) or Paid (I buy it). Then choose a size (XS to XXL) for each item you need and how many, and tap Send request.','Free: the company gives a set number of each item free per month or year. Each item shows how many free you have left. When none are left, choose Paid.','Paid: each item shows its price. When your manager delivers it, the cost is taken off your pay that week.','My requests shows each request with a Free or Paid tag and its status.']},
@@ -1064,8 +1119,8 @@
      es:{t:'Vacaciones',k:'vacaciones no disponible bono',b:['Las vacaciones no están disponibles por ahora: desde el 30 de nov. de 2026 se reemplazaron por el bono semanal de desempeño. Vea Desempeño para revisar y pedir su bono.']}},
     {id:'performance',page:'performance',en:{t:'My performance and bonus',k:'performance score bonus request clock-in hours evaluation improve',b:['The circle shows your score this month (0–100) and how this week compares with the week before. Each bar is one rule; tap clock-in, hours or location to see every day.','Clock in between 7:55 and 8:10 (not before 7:50); aim for 7.70 to 8.15 paid hours a day; clock out at the job. Areas to improve tells you where you lost points.','Every workday earns bonus: at 100% a full week = 0.65 hours of your pay. My bonus shows what is ready to request, this month and this week, and what you would have at 100%.','You can request your bonus once every 3 months: tap Request my bonus. You see Requested, then Approved or Denied with your manager’s note.']},
      es:{t:'Mi desempeño y bono',k:'desempeño puntaje bono pedir entrada horas evaluación mejorar',b:['El círculo muestra su puntaje de este mes (0–100) y cómo va esta semana comparada con la anterior. Cada barra es una regla; toque entrada, horas o lugar para ver cada día.','Marque entrada entre 7:55 y 8:10 (no antes de 7:50); busque 7.70 a 8.15 horas pagadas por día; marque la salida en el trabajo. Qué mejorar le dice dónde perdió puntos.','Cada día de trabajo gana bono: al 100% una semana completa = 0.65 horas de su pago. Mi bono muestra lo que puede pedir, este mes y esta semana, y lo que tendría al 100%.','Puede pedir su bono una vez cada 3 meses: toque Pedir mi bono. Verá Pedido, luego Aprobado o Negado con la nota de su gerente.']}},
-    {id:'messages',page:'messages',en:{t:'Messages with your manager',k:'messages chat talk write manager photo send seen ticks',b:['Open Messages in the menu to write to your manager. Type and tap Send.','Tap the camera to send a photo (for example of a job or a problem) or a PDF.','Ticks like WhatsApp: one grey ✓ = sent; two blue ✓✓ = your manager has read it. Messages from your manager to everyone are marked “To everyone”.','When your manager writes to you, a number appears on Messages in the menu.']},
-     es:{t:'Mensajes con su gerente',k:'mensajes chat hablar escribir gerente foto enviar visto',b:['Abra Mensajes en el menú para escribir a su gerente. Escriba y toque Enviar.','Toque la cámara para enviar una foto (por ejemplo de un trabajo o un problema) o un PDF.','Marcas como WhatsApp: una ✓ gris = enviado; dos ✓✓ azules = su gerente lo leyó. Los mensajes del gerente para todos dicen “Para todos”.','Cuando su gerente le escribe, aparece un número en Mensajes en el menú.']}},
+    {id:'messages',page:'messages',en:{t:'Messages',k:'messages chat manager team group coworker photo seen',b:['Open Messages: choose Manager (private), Team group (everyone, with photos), or a coworker.','Tap the camera to send a photo or a PDF.','One grey ✓ = sent; two blue ✓✓ = read. In the Team group, “Seen by 3” shows how many have read it.','Your manager can read the chats between painters.']},
+     es:{t:'Mensajes',k:'mensajes chat gerente grupo equipo compañero foto visto',b:['Abra Mensajes: elija Gerente (privado), Grupo del equipo (todos, con fotos) o un compañero.','Toque la cámara para enviar una foto o un PDF.','Una ✓ gris = enviado; dos ✓✓ azules = leído. En el Grupo del equipo, “Visto por 3” indica cuántos lo leyeron.','Su gerente puede leer los chats entre pintores.']}},
     {id:'projects',page:'projects',en:{t:'My Projects',k:'projects jobs calendar address map crew start finish work order days',b:['My Projects shows a calendar of the jobs you are assigned to, on the days you work on them.','Tap a job to see the address (tap it to open the map), the project dates, your own days if they are different, who else is on the crew, and the work order link or files.']},
      es:{t:'Mis proyectos',k:'proyectos trabajos calendario dirección mapa equipo inicio fin orden días',b:['Mis proyectos muestra un calendario de los trabajos que tiene asignados, en los días que trabaja en ellos.','Toque un trabajo para ver la dirección (tóquela para abrir el mapa), las fechas del proyecto, sus propios días si son distintos, quién más está en el equipo y la orden de trabajo (enlace o archivos).']}},
     {id:'vehicle',page:'vehicle',en:{t:'My Vehicle',k:'vehicle truck van car plate vin maintenance',b:['If a company vehicle is assigned to you, My Vehicle appears in the menu.','It shows the year, make, model, plate, VIN and the maintenance history.']},
@@ -1102,7 +1157,7 @@
     $('toggleEmpSup').classList.toggle('hide',pg==='supplies');
     if(pg==='supplies'){$('empSupBody').classList.remove('hide');loadEmpSupplies();}
     if(pg==='uniforms')loadEmpUniforms();
-    if(pg==='messages')loadEmpChat(true);
+    if(pg==='messages'){if(eConv)openEmpConv(eConv);else{loadEmpRooms();startEmpChatTimer();}}
     if(pg==='vacation'){loadEmpVacation();loadEmpVacReq();}
     if(pg==='info')loadEmpInfo();
     if(pg==='performance')loadEmpPerf();
@@ -1757,6 +1812,7 @@
       animNum($('rejected'),Number(sm.rejected_clock_outs||0),whole);animNum($('liveClockIns'),Number(sm.live_clock_ins||0),whole);animNum($('pendingApprovals'),Number(sm.pending_approvals||0),whole);
       $('rejected').closest('.stat').classList.toggle('tileBad',Number(sm.rejected_clock_outs||0)>0);
       $('pendingApprovals').closest('.stat').classList.toggle('tileWarn',Number(sm.pending_approvals||0)>0);
+      if(isThisWeek())Object.assign(bellSrc,{approvals:Number(sm.pending_approvals||0),rejected:Number(sm.rejected_clock_outs||0)});renderBell();
       $('liveClockIns').closest('.stat').classList.toggle('tileLive',Number(sm.live_clock_ins||0)>0);
       await loadWeeklyPaidHours(j);
       markRefreshed();
@@ -1805,6 +1861,8 @@
   }
   // Tapping a top tile jumps to (and opens) the section it summarises.
   function initTileLinks(){
+    initBell();
+    $('notInTile').onclick=()=>{location.hash='#/attendance';};
     const go=(id,btn,body)=>{const el=$(id);if(!el)return;el.closest('.stat').classList.add('tileLink');el.closest('.stat').onclick=()=>{
       if(btn&&body&&$(body).classList.contains('hide'))setSection($(btn),$(body),true);
       const card=$(btn||id).closest('section.card');if(card){card.scrollIntoView({behavior:calmMotion()?'auto':'smooth',block:'start'});card.classList.remove('flash');void card.offsetWidth;card.classList.add('flash');}
@@ -1934,7 +1992,9 @@
   function renderReminders(r){
     const box=$('clockRemind'),ev=$('evalRemind');if(!box)return;
     const list=(r&&r.noClockIn)||[];
-    box.classList.toggle('hide',!list.length);
+    box.classList.toggle('hide',!list.length);$('attEmpty').classList.toggle('hide',!!list.length||!r);
+    $('notClockedIn').textContent=list.length;$('notInTile').classList.toggle('warnTile',!!list.length);$('notInHint').textContent=list.length?'Tap to mark the day':'Everyone is in or marked';
+    document.querySelectorAll('[data-att-count]').forEach(el=>{el.textContent=list.length;el.classList.toggle('hide',!list.length);});
     if(list.length){$('clockRemindTitle').textContent=list.length===1?'1 painter has not clocked in today':`${list.length} painters have not clocked in today`;
       $('clockRemindList').innerHTML=list.map(p=>`<span class="remindChip"><b>${esc(p.name)}</b><select data-rm="${esc(p.id)}" data-rm-name="${esc(p.name)}" aria-label="Mark ${esc(p.name)}"><option value="">Mark day…</option>${Object.entries(MARK_LABEL).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select></span>`).join('');
       document.querySelectorAll('[data-rm]').forEach(s=>s.onchange=async()=>{if(!s.value)return;try{await markDay(s.dataset.rm,r.today,s.value);toast(`${s.dataset.rmName}: ${MARK_SHORT[s.value]} today.`);pollSupplies();loadWeeklyPaidHours();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}});}
@@ -2096,7 +2156,7 @@
     {sec:'Getting started',items:[
       {id:'m-nav',t:'Getting around the manager portal',k:'menu sidebar sections navigation burger',b:['The menu has: Dashboard, Messages, Vacations, Supplies, Uniforms, Performance, Employees, Resources, Vehicles, Projects and Help. On a large screen the sections are links in the black header; on smaller screens tap ☰. The section you are in shows under WorkClock at the top.','Red numbers show what is waiting for you: new requests, messages, vacation requests and change requests. The browser tab title also shows the count, for example “(2)”.','Log Out is in the header (or at the bottom of the menu on a phone or tablet).']},
       {id:'m-dates',t:'Date filters: Monthly, Yearly, Custom dates',k:'date bar month year custom range filter',b:['Many sections have a date bar. Monthly shows one month; use ‹ › to move. Some sections also have Yearly.','Custom dates: pick a From and a To date, then tap Show.','Each card has its own date bar, so changing one does not change the others.']},
-      {id:'m-notify',t:'How you get notified',k:'notification alert new request red badge pop-up message bonus request not clocked in evaluation',b:['While the portal is open, it checks every 15 seconds. New supply or uniform requests, messages, bonus requests and My Info changes pop up and show a red count on that menu item.','The Dashboard shows: items running low (supplies and uniforms), painters not clocked in after 8:15 am on weekdays, manager evaluations due in the last week of the month, and vehicle papers that expire within a month.','Each week with uniform purchases, an orange notice on Weekly Paid Hours reminds you what to deduct.']}]},
+      {id:'m-notify',t:'Notification bell and how you get notified',k:'notification bell alert new count attendance not clocked in low stock requests',b:['The bell at the top left lists everything waiting for you: requests, messages, approvals, low stock, painters not clocked in, evaluations due and vehicle papers. Tap a line to go straight there.','The red number counts what you have not seen yet. Opening the bell clears it until something new arrives.','The Dashboard tile Not clocked in today opens the Attendance page, where you mark each painter’s day. Low stock now shows at the top of Supplies.','Each week with uniform purchases, an orange notice on Weekly Paid Hours reminds you what to deduct.']}]},
     {sec:'Dashboard',page:'dashboard',items:[
       {id:'m-tiles',t:'Dashboard tiles',k:'tiles active employees paid hours payroll rejected live clocked in approval',b:['The six tiles show, for the selected week: active employees, paid hours, payroll, rejected clock-outs, who is clocked in right now, and shifts waiting for your approval.','Tap a tile to jump to the section it summarises.']},
       {id:'m-low',t:'Supplies running low notice',k:'low stock alert 20% minimum red notice',b:['A red notice appears on the Dashboard when a supply item drops below its “minimum to keep” or below 20% of its full stock.','Tap Open Supplies to restock or update the amounts.']},
@@ -2116,7 +2176,7 @@
       {id:'m-vactaken',t:'Vacation requests, recording vacation and the history',k:'record taken vacation history request approve deny pending manager adjust correction',b:['Vacation Requests: painters ask for days off from their Vacation page. Approve (you can change the hours) to record it as vacation taken, or Deny with a note. They see Pending, Approved or Denied and your note.','You can also tap Record / adjust on a row to record vacation yourself, or use Manager adjust (+/−) to fix a mistake: 8 adds 8 hours, -8 takes 8 away, with a reason.','Vacation History lists who took vacation, when and how many hours, with its own date bar.']}]},
     {sec:'Supplies',page:'supplies',items:[
       {id:'m-supreq',t:'Supply requests: Requested, Approved, Delivered',k:'supply request approve deliver reject note custom item stock',b:['Requested: new requests from painters. Tap Approve to accept, or Reject (add a note the painter will see).','When you hand the supplies over, tap Mark delivered. You can lower the amounts in the Deliver boxes first. Only delivered amounts come off your stock.','Items marked “Not on the list” are things the painter typed in; they are not stocked, so delivering them does not change stock.','Requested and Approved always show everything open; the date bar chooses which Delivered and Rejected requests you see.']},
-      {id:'m-supstock',t:'Supplies stock: minimum, On demand, add, edit, organize',k:'stock items add edit delete minimum on demand returnable organize recommended list',b:['Tap Show items. Each item has Min / On demand buttons and a Keep at least box. Below that number you get an alert on the Dashboard and at the top of Supplies. On demand = not stocked: no count, no alert, can be delivered without stock.','Edit changes the name, category, unit, quantity, full stock, whether it is company property to return, and whether painters can request it. Delete removes it (past requests keep the name).','Organize with recommended list adds the owner’s organized list (Consumables, Painting accessories, Tools & equipment) and moves your items into those groups. Quantities and history stay the same; new items start at 0 with no alert.','Each item shows its amount at the start of the chosen dates, what was added (+) and taken out (−), and the amount at the end.']},
+      {id:'m-supstock',t:'Supplies stock: Manager list, minimum, On demand',k:'stock items manager list full list minimum on demand returnable add edit',b:['Tap Show items. The first tab is your ★ Manager list; the others are the full list by type (Consumables, Painting accessories, Tools & equipment).','Tap ☆ Manager list on any item to add it to your list (★ In Manager list to take it off). New items can go straight into it: + Add item > In the Manager list. Painters choose your Manager list or the Full list when they ask.','Each item has Min / On demand and a Keep at least box: below that number you get an alert. On demand = not stocked, no alert.','Edit changes the name, category, unit, quantity, full stock, whether it is company property to return, and whether painters can request it.']},
       {id:'m-returns',t:'Company equipment to return, repeat requests',k:'returnable return equipment tools ladder lost damaged terminated repeat often already has',b:['Items marked returnable (tools, ladders, roller frames, poles, canvas drop cloths, power tools…) are listed under the painter in Company Equipment to Return when you deliver them.','When a painter asks again for a returnable item they already have, the request shows “Already has…” in orange. For other items it shows how often they asked and what was delivered this month; “Asks often” is in red.','Record a return with how many and what happened: Returned good (goes back on the shelf), Returned damaged, Lost, Not returned, Retired or Transferred. Painters who left the company are listed first; Copy list gives a checklist. Nothing is deducted from pay.']},
       {id:'m-usage',t:'Supplies Usage Comparison',k:'usage comparison chart painter asked delivered month average line',b:['A monthly chart with one column per painter. Switch between Asked for and Delivered, and use ‹ › to change the month.','The red dashed line is the average you set (30 to start). Change the number next to Average line at and tap Save; bars above it turn red.']},
       {id:'m-suphist',t:'Stock History',k:'stock history log changes audit',b:['Every change to a stock amount: what you set and what was delivered to whom. Use the date bar to choose the period. Entries cannot be edited or deleted.']}]},
@@ -2130,13 +2190,13 @@
       {id:'m-bonus',t:'Bonus and bonus requests',k:'bonus request approve deny amount 0.65 weekly every 3 months',b:['Every workday earns (0.65 ÷ 5) bonus hours × that day’s performance × the painter’s hourly rate: a full week at 100% = 0.65 hours of pay, about 2.6 hours a month. Days marked No show, Absent or Unpaid earn nothing.','Change the 0.65 next to the painter search (Bonus hours per full week at 100%). It applies to every bonus not yet requested.','Painters can request their bonus once every 3 months. Requests appear under Bonus Requests with a red count on Performance; change the amount if needed and Approve, or Deny with a note. The painter sees the answer.']},
       {id:'m-marks',t:'Not clocked in today: marking a day',k:'not clocked in no show absent unpaid paid leave approved leave mark day dashboard',b:['After 8:15 am on weekdays the Dashboard lists painters who have not clocked in. Choose how to mark the day: No show (absent without notice), Absent (with notice), Unpaid leave, Paid leave or Approved leave.','You can also tap any Monday–Friday cell in Weekly Paid Hours to mark or clear that day.','Marks only change the performance score and bonus, never pay or hours.']}]},
     {sec:'Employees, Resources, Vehicles, Projects',items:[
-      {id:'m-records',page:'employees',t:'Employee records and change requests',k:'records personal details ssn licence license emergency start date termination reveal change request approve',b:['Each person’s hiring details: date of birth, address, phone, email, SSN, emergency contact, licence photo, job start date, termination date and reason. Painters fill in their own under My Info once.','After that their details are locked: to change one they send a request. Change requests (top of Employee Records, and a red count on Employees) show old → new; Approve applies it, Reject keeps what is on file.','The name comes from the Employees list and is changed only there. The SSN shows only the last 4 digits; Reveal shows it in full and is logged. SSNs and photos are stored encrypted: never change SESSION_SECRET in Cloudflare.']},
+      {id:'m-records',page:'employees',t:'Employee Records',k:'records ssn licence photo replace remove start date termination',b:['Open the Employee Records tab and tap a person to see and edit their details.','SSN: tap Change SSN (or Add SSN) to type a new one; leave it closed to keep what is on file. Reveal shows the full number (it is kept encrypted).','Licence photo: View, Replace photo or Remove photo (removed when you tap Save).','If Save cannot go ahead, the reason pops up and the form jumps to the field.']},
       {id:'m-res',page:'resources',t:'Job Resources (documents and categories)',k:'resources handbook sop pdf upload replace delete documents category name add document word excel picture',b:['Under Add a document: type a name, pick a category from the list or type a new one, choose the file (PDF, picture, Word or Excel; up to 25 MB once file storage is connected, 8 MB until then) and tap + Add document.','Documents are grouped by category. Open, Rename (name and category), Replace or Delete each one. Painters see them under Job Resources, grouped the same way.']},
       {id:'m-veh',page:'vehicles',t:'Company vehicles and maintenance',k:'vehicles truck van vin plate driver assign maintenance oil odometer registration inspection expire expiration notice accident incident photo crash insurance',b:['+ Add vehicle: year, make, model, plate, VIN, the assigned driver and the odometer at purchase. Edit changes them; Remove takes the vehicle out of use.','Registration: enter the current registration date and the date it expires. Inspection: enter the month and year of the current inspection and of its expiration (no days).','1 month before the registration or inspection expires, a notice shows at the top of the Dashboard and on the vehicle card. It turns red once the date has passed. Update the dates after you renew to clear it.','+ Maintenance records the date, what was done, mileage, cost and notes.','+ Accident note records the date and what happened, with up to 10 photos or files (pictures are made smaller automatically). Add more photos later with + Photo on the entry. Only you see accident notes.','The assigned driver sees the vehicle (My Vehicle), its dates and its maintenance; costs and accident notes are shown only to you.']},
-      {id:'m-chat',page:'messages',t:'Messages with painters',k:'messages chat talk message painter photo everyone broadcast seen ticks unread notification',b:['Messages (in the menu) lists every painter with their last message. A number shows unread messages; a notice pops up when a new one arrives.','Tap a painter to open the conversation. Type and tap Send (on a computer, Enter sends and Shift+Enter starts a new line). Tap the camera to send a photo or a PDF.','Ticks like WhatsApp: one grey ✓ = sent; two blue ✓✓ = the painter has read it.','Message everyone sends one message to every painter who is not terminated. It shows in each painter’s conversation marked “To everyone”.']},
+      {id:'m-chat',page:'messages',t:'Messages: painters, team group and painter chats',k:'messages chat team group photo everyone painter chats history read only seen ticks',b:['Messages lists the Team group at the top, then every painter. Tap one to open it. A number shows unread messages.','Team group: all painters and you. Everyone sees the text and photos; under your messages “Seen by 3” tells you how many have read them.','Painters can also message each other one to one. Open Painter chats (history, read only) at the bottom of the list to read any of those conversations; you cannot write in them.','In a painter’s own conversation: one grey ✓ = sent, two blue ✓✓ = read. Tap the camera to send a photo or PDF. Message everyone sends the same message into each painter’s own conversation.']},
       {id:'m-proj',page:'projects',t:'Assigned projects calendar',k:'projects calendar address crew assign start finish job work order link file upload add painter help days',b:['+ New project: name, address, start and finish days, notes, the work order, and tick the employees assigned.','Work order: paste a link to it, and/or upload files (PDF, pictures, Word, Excel; up to 10). Painters on the project can open them. Remove a file with × when editing.','To add help without making a second project: open the project, tick the extra painters and set their From and To days (for example, from Tuesday to the end). Leave the dates empty for someone on the whole project.','The calendar shows each project on the days it runs; tap it to edit or delete. The list shows each person’s days when they differ from the project.','Each painter sees only the projects they are assigned to, and only on their own days, with the address, crew and work order.']}]},
     {sec:'Employee portal',items:[
-      {id:'m-emp',t:'What painters see',k:'employee portal painters spanish help what they see',b:['Painters have Time Clock, Messages, Supplies, Uniforms, Vacation (with requests), Performance, My Projects, My Vehicle (only if assigned), Job Resources, My Info and Help, in English or Spanish.','They get a red dot when you answer a request or write to them, and see uniform deductions and Week pay in their Weekly Summary.','Their employee link is the same address without “?manager=1”.']}]}
+      {id:'m-emp',t:'Employees: add, edit, raise, records',k:'employee add edit wage raise pin status records months working tabs',b:['The Employees page has two tabs: Employees (people, wages, PINs, status) and Employee Records (hiring details, My Info changes to approve).','Each person shows how long they have worked here (from the job start date, or the first shift).','Give a raise: tap it on the person (or in their panel), type the new hourly rate and the day it starts. Days before keep the old rate; an upcoming raise shows on the list until it starts.','Tap a person to change title, email, status or PIN. Terminated people cannot sign in, but their hours stay on record.']}]}
   ];
   let mHelpOpen=new Set();
   function renderMgrHelp(){
@@ -2178,7 +2238,7 @@
   const fmtMonth=m=>{const [y,mo]=String(m).split('-').map(Number);return new Date(y,mo-1,1).toLocaleDateString(document.documentElement.lang==='es'?'es':[],{month:'short',year:'numeric'});};
   const vehAlertText=(a,T)=>{const d=a.kind==='inspection'?fmtMonth(a.date):fmtYmd(a.date);return (T((a.expired?'expired':'exp')+(a.kind==='inspection'?'Insp':'Reg'))||'').replace('{d}',d);};
   async function loadVehAlerts(){
-    try{const al=(await api('/api/company?area=vehicle_alerts')).alerts||[];const box=$('vehAlert');box.classList.toggle('hide',!al.length);if(!al.length)return;
+    try{const al=(await api('/api/company?area=vehicle_alerts')).alerts||[];bellSrc.vehicles=al;renderBell();const box=$('vehAlert');box.classList.toggle('hide',!al.length);if(!al.length)return;
       $('vehAlertTitle').textContent=al.some(a=>a.expired)?'Vehicle papers expired or expiring':'Vehicle papers expiring within a month';
       const T=k=>({expReg:'registration expires {d}',expInsp:'inspection expires {d}',expiredReg:'registration EXPIRED {d}',expiredInsp:'inspection EXPIRED {d}'}[k]);
       $('vehAlertList').innerHTML=al.map(a=>`<span class="lowChip">${esc(a.vehicle)}${a.plate?' ('+esc(a.plate)+')':''}: <b>${esc(vehAlertText(a,T))}</b></span>`).join('');}catch{}
@@ -2270,20 +2330,31 @@
   const mChatL=k=>({today:'Today',yesterday:'Yesterday',all:'To everyone',seen:'Seen',sent:'Sent',photo:'Photo'}[k]);
   const chatShortWhen=v=>{const d=new Date(v),n=new Date();return d.toDateString()===n.toDateString()?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleDateString([],{month:'short',day:'numeric'});};
   function setChatBadge(n){document.querySelectorAll('[data-chat-count]').forEach(el=>{el.textContent=n;el.classList.toggle('hide',!n);});}
+  let mgrRooms=[],roomMsgs=[],roomReaders=[];
+  const isRoom=id=>String(id||'').startsWith('room:'),roomOf=id=>String(id).slice(5);
   async function loadChatThreads(){
-    try{chatThreads=(await api('/api/chat?threads=1')).threads||[];renderChatThreads();}catch(e){$('chatThreads').innerHTML=`<div class="dashEmpty">${esc(displayMessage(e.payload||e.message))}</div>`;}
+    try{const [a,b]=await Promise.all([api('/api/chat?threads=1'),api('/api/rooms?list=1').catch(()=>({rooms:[]}))]);chatThreads=a.threads||[];mgrRooms=b.rooms||[];renderChatThreads();}catch(e){$('chatThreads').innerHTML=`<div class="dashEmpty">${esc(displayMessage(e.payload||e.message))}</div>`;}
   }
   function renderChatThreads(){
     const q=($('chatSearch').value||'').trim().toLowerCase();
     const rows=chatThreads.filter(x=>!q||String(x.name).toLowerCase().includes(q));
     $('chatThreads').innerHTML=rows.map(x=>`<button type="button" class="chatThread${chatCurrent===String(x.employee_id)?' on':''}${Number(x.unread)?' unread':''}" data-chat-emp="${x.employee_id}"><span class="avatar">${esc(initials(x.name))}</span><span class="chatThreadMain"><b>${esc(x.name)}</b><span class="muted small">${x.last_text?(x.last_from_manager?'You: ':'')+esc(x.last_text):esc(x.title||'No messages yet')}</span></span><span class="chatThreadSide">${x.last_at?`<span class="muted small">${esc(chatShortWhen(x.last_at))}</span>`:''}${Number(x.unread)?`<span class="navCount">${x.unread}</span>`:''}</span></button>`).join('')||'<div class="muted small" style="padding:10px">No painters match.</div>';
+    // Team group on top; painter-to-painter chats (read only) at the bottom.
+    const team=mgrRooms.find(r=>r.room==='team'),dms=mgrRooms.filter(r=>r.room!=='team'&&(!q||r.title.toLowerCase().includes(q)));
+    const rr=(r,icon)=>`<button type="button" class="chatThread${chatCurrent==='room:'+r.room?' on':''}${r.unread?' unread':''}" data-chat-emp="room:${esc(r.room)}"><span class="avatar groupAv">${icon}</span><span class="chatThreadMain"><b>${esc(r.title)}</b><span class="muted small">${r.last_text?esc(r.last_from+': '+r.last_text):esc(r.sub)}</span></span><span class="chatThreadSide">${r.last_at?`<span class="muted small">${esc(chatShortWhen(r.last_at))}</span>`:''}${r.unread?`<span class="navCount">${r.unread}</span>`:''}</span></button>`;
+    if(team&&!q)$('chatThreads').insertAdjacentHTML('afterbegin',rr(team,'👥'));
+    $('chatThreads').insertAdjacentHTML('beforeend',`<details class="pairChats"${dms.length&&q?' open':''}><summary>Painter chats (history, read only) <span class="muted small">${dms.length}</span></summary>${dms.map(r=>rr(r,'💬')).join('')||'<div class="muted small" style="padding:10px">No chats between painters yet.</div>'}</details>`);
     $('chatThreads').querySelectorAll('[data-chat-emp]').forEach(b=>b.onclick=()=>openChat(b.dataset.chatEmp));
-    const total=chatThreads.reduce((a,x)=>a+Number(x.unread||0),0);setChatBadge(total);chatUnread=total;
+    const total=chatThreads.reduce((a,x)=>a+Number(x.unread||0),0)+(team?Number(team.unread||0):0);setChatBadge(total);chatUnread=total;
   }
   async function openChat(id){
     chatCurrent=id;chatMsgList=[];$('chatLayout').classList.add('open');$('chatMsg').textContent='';
     if(id==='all'){$('chatWho').innerHTML='<b>Message everyone</b><span class="muted small">Goes to every painter who is not terminated. Each one sees it in their own conversation.</span>';$('chatMsgs').innerHTML='<div class="chatEmpty">Write below. Use this for news like holidays, weather or safety notices.</div>';$('chatFile').closest('.chatAttach').classList.add('hide');renderChatThreads();$('chatInput').focus();return;}
-    $('chatFile').closest('.chatAttach').classList.remove('hide');
+    $('chatFile').closest('.chatAttach').classList.remove('hide');$('chatCompose').classList.remove('hide');
+    if(isRoom(id)){const r=mgrRooms.find(x=>x.room===roomOf(id)),ro=roomOf(id)!=='team';roomMsgs=[];roomReaders=[];
+      $('chatWho').innerHTML=`<b>${esc(r?r.title:'Chat')}</b><span class="muted small">${ro?'Chat between painters · read only':'Everyone in the team sees these messages and photos.'}</span>`;
+      $('chatCompose').classList.toggle('hide',ro);$('chatMsgs').innerHTML='<div class="chatEmpty">Loading…</div>';
+      await loadChatMsgs(true);if(r){r.unread=0;}renderChatThreads();if(!ro)$('chatInput').focus();return;}
     const th=chatThreads.find(x=>String(x.employee_id)===String(id));
     $('chatWho').innerHTML=`<b>${esc(th?.name||'Painter')}</b><span class="muted small">${esc(th?.title||'')}</span>`;
     $('chatMsgs').innerHTML='<div class="chatEmpty">Loading…</div>';
@@ -2293,6 +2364,15 @@
   }
   async function loadChatMsgs(full){
     if(!chatCurrent||chatCurrent==='all')return;
+    if(isRoom(chatCurrent)){const id=chatCurrent,room=roomOf(id),after=!full&&roomMsgs.length?roomMsgs[roomMsgs.length-1].id:0;
+      try{const j=await api(`/api/rooms?room=${encodeURIComponent(room)}${after?`&after=${after}`:''}`);if(id!==chatCurrent)return;
+        const fresh=full||!after||!!j.messages?.length,before=JSON.stringify(roomReaders);
+        if(full||!after)roomMsgs=j.messages||[];else if(j.messages?.length)roomMsgs=roomMsgs.concat(j.messages);
+        roomReaders=j.readers||[];if(!fresh&&before===JSON.stringify(roomReaders))return;
+        const el=$('chatMsgs'),atEnd=el.scrollHeight-el.scrollTop-el.clientHeight<60;
+        el.innerHTML=roomMsgs.length?roomBubbles(roomMsgs,roomReaders,{room,L:k=>({...{seenBy:'Seen by {n}',manager:'Manager'}})[k]||mChatL(k),readOnly:room!=='team'}):'<div class="chatEmpty">No messages yet.</div>';
+        if(fresh||atEnd)el.scrollTop=el.scrollHeight;}catch(e){$('chatMsg').textContent=displayMessage(e.payload||e.message);}
+      return;}
     const id=chatCurrent,after=!full&&chatMsgList.length?chatMsgList[chatMsgList.length-1].id:0;
     try{const j=await api(`/api/chat?employeeId=${encodeURIComponent(id)}${after?`&after=${after}`:''}`);if(id!==chatCurrent)return;
       const fresh=full||!after||!!j.messages?.length;
@@ -2308,7 +2388,8 @@
     e?.preventDefault();const inp=$('chatInput'),text=inp.value.trim();if(!text||!chatCurrent)return;
     if(chatCurrent==='all'&&!confirm('Send this message to every painter?'))return;
     $('chatSend').disabled=true;$('chatMsg').textContent='';
-    try{if(chatCurrent==='all'){const j=await api('/api/chat',{method:'POST',body:JSON.stringify({action:'broadcast',body:text})});toast(`Sent to ${j.sent} painters.`);inp.value='';chatAutoGrow(inp);loadChatThreads();}
+    try{if(isRoom(chatCurrent)){await api('/api/rooms',{method:'POST',body:JSON.stringify({action:'send',room:roomOf(chatCurrent),body:text})});inp.value='';chatAutoGrow(inp);await loadChatMsgs(false);loadChatThreads();}
+      else if(chatCurrent==='all'){const j=await api('/api/chat',{method:'POST',body:JSON.stringify({action:'broadcast',body:text})});toast(`Sent to ${j.sent} painters.`);inp.value='';chatAutoGrow(inp);loadChatThreads();}
       else{await api('/api/chat',{method:'POST',body:JSON.stringify({action:'send',employeeId:Number(chatCurrent),body:text})});inp.value='';chatAutoGrow(inp);await loadChatMsgs(false);loadChatThreads();}}
     catch(err){$('chatMsg').textContent=displayMessage(err.payload||err.message);}
     finally{$('chatSend').disabled=false;inp.focus();}
@@ -2320,7 +2401,7 @@
     $('chatAllBtn').onclick=()=>openChat('all');
     $('chatBack').onclick=()=>{$('chatLayout').classList.remove('open');chatCurrent=null;renderChatThreads();};
     $('chatFile').onchange=async()=>{const f=$('chatFile').files[0];if(!f||!chatCurrent||chatCurrent==='all')return;$('chatMsg').textContent='Sending…';
-      try{await sendChatFile({kind:'chat',employeeId:chatCurrent},f);$('chatMsg').textContent='';await loadChatMsgs(false);loadChatThreads();}catch(err){$('chatMsg').textContent=displayMessage(err.payload||err.message);}finally{$('chatFile').value='';}};
+      try{await sendChatFile(isRoom(chatCurrent)?{kind:'room',room:roomOf(chatCurrent)}:{kind:'chat',employeeId:chatCurrent},f);$('chatMsg').textContent='';await loadChatMsgs(false);loadChatThreads();}catch(err){$('chatMsg').textContent=displayMessage(err.payload||err.message);}finally{$('chatFile').value='';}};
   }
   function initCompany(){
     $('resUploadBtn').onclick=()=>{const f=$('resFile').files[0],title=$('resTitle').value.trim()||(f&&f.name.replace(/\.pdf$/i,''));if(!f)return $('resMsg').textContent='Choose a file.';if(!$('resCat').value.trim())return $('resMsg').textContent='Choose or type a category.';uploadPdf(f,title,$('resCat').value.trim(),null);};
@@ -2361,6 +2442,53 @@
     
   }
   let bonusKnown=null;
+  /* ---- Notification bell: everything that needs the manager, in one list ----
+     Each notice has a key that changes when its content changes; the red count is the
+     notices not yet seen. Opening the bell marks them all seen (kept in this browser). */
+  const bellSrc={};
+  const isThisWeek=()=>{try{return iso(selectedWeekStart())===iso(ws(new Date()));}catch{return true;}};
+  const bellSeen=()=>{try{return new Set(JSON.parse(localStorage.getItem('wcBellSeen')||'[]'));}catch{return new Set();}};
+  function bellItems(){
+    const S=bellSrc,out=[],pl=(n,a,b)=>n===1?a:b;
+    if(S.noClock&&S.noClock.length)out.push({key:`noclock:${S.today}:${S.noClock.map(x=>x.id).join(',')}`,icon:'⏰',cls:'warn',text:`${S.noClock.length} ${pl(S.noClock.length,'painter has','painters have')} not clocked in today`,sub:S.noClock.map(x=>x.name).join(', '),go:'#/attendance'});
+    if(S.chat)out.push({key:`chat:${S.chat}:${S.chatLatest?.id||''}`,icon:'💬',text:`${S.chat} unread ${pl(S.chat,'message','messages')}`,sub:S.chatLatest?`Latest from ${S.chatLatest.name}`:'',go:'#/messages'});
+    if(S.supplies)out.push({key:`sup:${S.supplies}:${S.supLatest?.id||''}`,icon:'📦',text:`${S.supplies} supply ${pl(S.supplies,'request','requests')} waiting`,sub:S.supLatest?`Latest from ${S.supLatest.employee_name}`:'',go:'#/supplies'});
+    if(S.uniforms)out.push({key:`uni:${S.uniforms}:${S.uniLatest?.id||''}`,icon:'👕',text:`${S.uniforms} uniform ${pl(S.uniforms,'request','requests')} waiting`,sub:S.uniLatest?`Latest from ${S.uniLatest.employee_name}`:'',go:'#/uniforms'});
+    if(S.bonus)out.push({key:`bonus:${S.bonus}`,icon:'💵',text:`${S.bonus} bonus ${pl(S.bonus,'request','requests')} to approve`,go:'#/performance',then:()=>$('bonusList')?.scrollIntoView({block:'center'})});
+    if(S.records)out.push({key:`rec:${S.records}`,icon:'🪪',text:`${S.records} My Info ${pl(S.records,'change','changes')} to approve`,go:'#/employees',then:()=>{setEmpPage('records');$('recChangesWrap')?.scrollIntoView({block:'start'});}});
+    if(S.approvals)out.push({key:`appr:${S.approvals}`,icon:'✋',cls:'warn',text:`${S.approvals} ${pl(S.approvals,'shift needs','shifts need')} your approval`,go:'#/dashboard',then:()=>$('pendingApprovals')?.closest('.stat')?.click()});
+    if(S.rejected)out.push({key:`rej:${S.rejected}`,icon:'📍',cls:'bad',text:`${S.rejected} clock-out ${pl(S.rejected,'attempt','attempts')} outside the area this week`,go:'#/dashboard',then:()=>$('rejected')?.closest('.stat')?.click()});
+    if(S.low&&S.low.length)out.push({key:`low:${S.low.map(i=>i.id+'='+i.quantity).join(',')}`,icon:'⚠️',cls:'bad',text:`${S.low.length} ${pl(S.low.length,'item is','items are')} running low`,sub:S.low.slice(0,4).map(i=>i.name).join(', ')+(S.low.length>4?'…':''),go:'#/supplies'});
+    if(S.evalDue)out.push({key:`eval:${S.evalDue.month}:${S.evalDue.names.length}`,icon:'★',text:`Manager evaluations due for ${new Date(S.evalDue.month+'-01T12:00:00').toLocaleDateString([],{month:'long'})}`,sub:`Still on 18: ${S.evalDue.names.join(', ')}`,go:'#/performance'});
+    if(S.vehicles&&S.vehicles.length)out.push({key:`veh:${S.vehicles.map(a=>a.vehicle+a.kind+a.date).join(',')}`,icon:'🚚',cls:S.vehicles.some(a=>a.expired)?'bad':'',text:`Vehicle papers ${S.vehicles.some(a=>a.expired)?'expired or expiring':'expiring soon'}`,sub:S.vehicles.map(a=>a.vehicle).join(', '),go:'#/vehicles'});
+    return out;
+  }
+  function renderBell(){
+    if(!$('bellBtn'))return;
+    const items=bellItems(),seen=bellSeen(),fresh=items.filter(i=>!seen.has(i.key)).length;
+    $('bellCount').textContent=fresh>9?'9+':fresh;$('bellCount').classList.toggle('hide',!fresh);
+    $('bellBtn').setAttribute('aria-label',fresh?`Notifications, ${fresh} new`:'Notifications');
+    if(!$('bellPanel').classList.contains('hide'))drawBell(items,seen);
+  }
+  function drawBell(items,seen){
+    $('bellList').innerHTML=items.length?items.map((n,k)=>`<button type="button" class="bellItem ${n.cls||''}${seen.has(n.key)?'':' new'}" data-bell="${k}"><span class="bellIcon" aria-hidden="true">${n.icon}</span><span class="bellText"><b>${esc(n.text)}</b>${n.sub?`<small>${esc(n.sub)}</small>`:''}</span><span class="bellGo" aria-hidden="true">›</span></button>`).join(''):'<div class="bellEmpty">You are all caught up.</div>';
+    $('bellList').querySelectorAll('[data-bell]').forEach(b=>b.onclick=()=>{const n=items[Number(b.dataset.bell)];setBell(false);if(location.hash!==n.go)location.hash=n.go;if(n.then)setTimeout(n.then,500);});
+  }
+  function setBell(open){
+    $('bellPanel').classList.toggle('hide',!open);$('bellBtn').setAttribute('aria-expanded',String(open));
+    if(open){const r=$('bellBtn').getBoundingClientRect(),pn=$('bellPanel'),w=Math.min(380,innerWidth-24);pn.style.top=(r.bottom+8)+'px';pn.style.left=Math.max(12,Math.min(r.left,innerWidth-w-12))+'px';pn.style.width=w+'px';
+      const items=bellItems(),seen=bellSeen();drawBell(items,seen);
+      // Everything now on the list counts as seen: the number goes away until something new comes in.
+      try{localStorage.setItem('wcBellSeen',JSON.stringify(items.map(i=>i.key)));}catch{}
+      $('bellCount').classList.add('hide');}
+  }
+  function initBell(){
+    document.body.appendChild($('bellPanel')); // outside the header, which would clip it
+    $('bellBtn').onclick=e=>{e.stopPropagation();setBell($('bellPanel').classList.contains('hide'));};
+    $('bellClose').onclick=()=>setBell(false);
+    document.addEventListener('click',e=>{if(!$('bellPanel').classList.contains('hide')&&!e.target.closest('.bellWrap,#bellPanel'))setBell(false);});
+    document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('bellPanel').classList.contains('hide'))setBell(false);});
+  }
   async function pollSupplies(){
     if($('managerApp').classList.contains('hide'))return;
     try{const j=await api('/api/supplies?count=1');const n=Number(j.pending||0);
@@ -2370,11 +2498,12 @@
       if(uniKnownPending!==null&&un>uniKnownPending){toast(j.uniformLatest?`New uniform request from ${j.uniformLatest.employee_name}`:'New uniform request');if(currentMgrPage()==='uniforms')loadUniforms();}
       uniKnownPending=un;setUniBadge(un);renderLowAlert(j.low||[]);
       const vr=Number(j.vacationRequests||0);if(vrKnown!==null&&vr>vrKnown){toast('New vacation request');if(currentMgrPage()==='vacations')loadVacRequests();}vrKnown=vr;setVrBadge(vr);setRcBadge(Number(j.recordChanges||0));
-      const cu=Number(j.chatUnread||0);
+      const cu=Number(j.chatUnread||0)+Number(j.teamUnread||0);
       if(chatUnread!==null&&cu>chatUnread){const onIt=currentMgrPage()==='messages'&&chatCurrent&&j.chatLatest&&String(j.chatLatest.employee_id)===String(chatCurrent);if(!onIt)toast(j.chatLatest?`New message from ${j.chatLatest.name}`:'New message');if(currentMgrPage()==='messages')loadChatThreads();}
       if(currentMgrPage()!=='messages'){chatUnread=cu;setChatBadge(cu);}
       {const bn=Number(j.bonusRequests||0);if(bonusKnown!==null&&bn>bonusKnown){toast('New bonus request');if(currentMgrPage()==='performance')loadBonusRequests();}bonusKnown=bn;setBonusBadge(bn);}
       renderReminders(j.reminders||null);
+      Object.assign(bellSrc,{supplies:n,supLatest:j.latest,uniforms:un,uniLatest:j.uniformLatest,chat:cu,chatLatest:j.chatLatest,records:Number(j.recordChanges||0),bonus:Number(j.bonusRequests||0),low:j.low||[],noClock:(j.reminders&&j.reminders.noClockIn)||[],today:j.reminders&&j.reminders.today,evalDue:j.reminders&&j.reminders.evalDue});renderBell();
       document.title=document.title.replace(/^\(\d+\)\s*/,'');{const tot=n+un+Number(j.chatUnread||0);if(tot)document.title=`(${tot}) `+document.title;}}catch{}
   }
   async function loadSupplies(){
@@ -2817,7 +2946,7 @@
   // Section menu: Dashboard, Employees, Supplies, Settings. Each section shows
   // its own cards (tagged data-page) in the original layout; the address keeps
   // the section (#/employees) so refresh and the back button stay put.
-  const MGR_PAGES=['dashboard','messages','vacations','supplies','uniforms','performance','employees','resources','vehicles','projects','help'];
+  const MGR_PAGES=['dashboard','attendance','messages','vacations','supplies','uniforms','performance','employees','resources','vehicles','projects','help'];
   function setDrawer(open){
     const d=$('mgrDrawer'),s=$('mgrScrim'),b=$('mgrBurger');if(!d)return;
     d.classList.toggle('open',open);s.classList.toggle('hide',!open);b.setAttribute('aria-expanded',String(open));

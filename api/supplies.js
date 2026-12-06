@@ -2,6 +2,7 @@ import { vacationSummary } from './_vacation.js';
 import { managerUnread, employeeUnread } from './chat.js';
 import { pendingVacationRequests, unseenVacationAnswers } from './vacreq.js';
 import { pendingBonusRequests, unseenBonusAnswers, managerReminders } from './performance.js';
+import { roomUnread } from './rooms.js';
 import { sql, sqlBatch, json, getManager, getEmployeeSession, requireSameOrigin, audit, nowIso, settingNumber } from './_db.js';
 import { catalogRows, plan as catalogPlan, classify as classifyItem } from './_catalog.js';
 // Where an item shows on the pages: its own "Group · Sub-group", or, for older categories, the group its name belongs to.
@@ -340,7 +341,7 @@ async function employeeSide(req, res, emp) {
     if (u.searchParams.get('count')) {
       const a = await sql`SELECT count(*) AS n FROM supply_requests WHERE employee_id=${emp.id} AND employee_seen=0`;
       const c = await sql`SELECT count(*) AS n FROM uniform_requests WHERE employee_id=${emp.id} AND employee_seen=0`;
-      return json(res, 200, { supplies: a[0].n, uniforms: c[0].n, chat: await employeeUnread(emp.id), vacation: await unseenVacationAnswers(emp.id), bonus: await unseenBonusAnswers(emp.id) });
+      return json(res, 200, { supplies: a[0].n, uniforms: c[0].n, chat: await employeeUnread(emp.id), rooms: await roomUnread({ kind: 'employee', id: emp.id }), vacation: await unseenVacationAnswers(emp.id), bonus: await unseenBonusAnswers(emp.id) });
     }
     if (u.searchParams.get('vacation')) {
       const year = new Date().getUTCFullYear();
@@ -453,7 +454,7 @@ async function managerSide(req, res, manager) {
       const latest = await sql`SELECT r.id,e.name AS employee_name FROM supply_requests r JOIN employees e ON e.id=r.employee_id WHERE r.status='pending' ORDER BY r.created_at DESC LIMIT 1`;
       const up = await sql`SELECT count(*) AS n FROM uniform_requests WHERE status='pending'`;
       const ulatest = await sql`SELECT r.id,e.name AS employee_name FROM uniform_requests r JOIN employees e ON e.id=r.employee_id WHERE r.status='pending' ORDER BY r.created_at DESC LIMIT 1`;
-      return json(res, 200, { pending: pending[0].n, latest: latest[0] || null, uniformPending: up[0].n, uniformLatest: ulatest[0] || null, low: await allLow(), ...(await managerUnread()), vacationRequests: await pendingVacationRequests(), recordChanges: await pendingRecordChanges(), bonusRequests: await pendingBonusRequests(), reminders: await managerReminders().catch(() => null) });
+      return json(res, 200, { pending: pending[0].n, latest: latest[0] || null, uniformPending: up[0].n, uniformLatest: ulatest[0] || null, low: await allLow(), ...(await managerUnread()), teamUnread: await roomUnread({ kind: 'manager', id: manager.id }), vacationRequests: await pendingVacationRequests(), recordChanges: await pendingRecordChanges(), bonusRequests: await pendingBonusRequests(), reminders: await managerReminders().catch(() => null) });
     }
     if (u.searchParams.get('uniforms')) {
       const rg = k => {
