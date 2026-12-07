@@ -1340,3 +1340,33 @@ button.vbar.on .vbarName{text-decoration:underline}
 .bellPanel{position:fixed!important;right:auto!important;z-index:200}
 @media(max-width:600px){#supGroupTabs{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}}
 #supCatFilter{max-width:100%;min-width:0;width:auto;flex:1 1 180px}
+/* Dec 8: darker tab boxes so the selected (white) tab stands out, everywhere in the app */
+.segTabs,.supTabs,.dbModes,.tabBar,body.mgr .tabBar,.empTools .segTabs,.uniKindTabs{background:#d6d8de!important;padding:4px;border-radius:12px}
+.segTab,.dbMode,.tabBtn{color:#3f4652}
+.segTab.on,.dbMode.on,.tabBtn.on{background:#fff;color:#111827;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+.segTab:not(.on):hover,.dbMode:not(.on):hover{background:rgba(255,255,255,.45)}
+.segTab span{background:#c3c6ce}
+/* Six rules: numbers and the best way to get full points */
+.ruleNo{display:inline-grid;place-items:center;min-width:20px;height:20px;border-radius:999px;background:#111827;color:#fff;font-size:11px;font-weight:900;margin-right:5px;vertical-align:1px}
+.rulesTable td.ruleBest{color:#166534;font-weight:800;white-space:normal;min-width:150px}
+.rulesTable td{white-space:normal}
+.rulesTable{min-width:640px}
+.vbarName .ruleNo{min-width:17px;height:17px;font-size:10px;margin:0 3px 0 0}
+.vbarName{line-height:1.2}
+.helpGuide{border-top:1px solid var(--line);margin-top:10px;padding-top:6px}
+.helpGuide .tableWrap{margin-top:6px}
+#ePerfGuide .helpGo{margin-top:10px;display:inline-block}
+.perfWhoTabs{margin:12px 0 6px}
+#perfWhoNote{margin:0 0 8px}
+@media(max-width:640px){
+  .rulesTable{min-width:0}.rulesTable thead{display:none}
+  .rulesTable tr{display:grid;grid-template-columns:auto 1fr auto;gap:3px 8px;padding:10px 2px;border-bottom:1px solid var(--line)}
+  .rulesTable td{border:0;padding:0;white-space:normal;min-width:0}
+  .rulesTable td:nth-child(n+4){grid-column:2/4;font-size:13px}
+  .rulesTable td:nth-child(n+4)::before{content:attr(data-l) ": ";color:var(--muted);font-weight:700}
+  .rulesTable td.ruleBest{min-width:0}
+  .rulesTable tr.ruleTotal td:nth-child(n+4){display:none}
+}
+.vbarChart{align-items:flex-start}.vbarChart .vbar{min-width:0}
+.vbarName .ruleNo{display:grid;width:17px;margin:0 auto 3px}
+@media(max-width:480px){.vbarName{font-size:10.5px;hyphens:auto;-webkit-hyphens:auto;overflow-wrap:normal;word-break:normal}}

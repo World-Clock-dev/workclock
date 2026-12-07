@@ -229,6 +229,47 @@ export async function monthScores(month, onlyId) {
   return { tz, month, today, rules: RULES, bonus_per_week: perWeek, employees: out };
 }
 
+/* Scores for one Monday-Friday week. The daily rules average the week's days; the
+   monthly rules (evaluation, absence, complaints) come from each day's month. The
+   week belongs to the month of its Thursday: that is the month the manager edits,
+   finalizes or opens from the week view. */
+export async function weekScores(anyDay, onlyId) {
+  const mon = mondayOf(anyDay), fri = addDays(mon, 4), main = addDays(mon, 3).slice(0, 7);
+  const months = [...new Set([mon.slice(0, 7), fri.slice(0, 7)])];
+  const per = []; for (const mo of months) per.push(await monthScores(mo, onlyId));
+  const base = per.find(r => r.month === main) || per[0];
+  const out = base.employees.map(m => {
+    const rows = [], monthsInfo = [];
+    for (const r of per) {
+      const e = r.employees.find(x => x.employee_id === m.employee_id); if (!e) continue;
+      const mine = e.days.filter(d => d.date >= mon && d.date <= fri);
+      if (mine.length || r.month === main) monthsInfo.push({ month: r.month, eval: e.points.eval, absence: e.points.absence, quality: e.points.quality, eval_set: e.eval_set, finalized_at: e.finalized_at });
+      for (const d of mine) rows.push({ ...d, m_eval: e.points.eval, m_abs: e.points.absence, m_qual: e.points.quality });
+    }
+    rows.sort((a, b) => a.date < b.date ? -1 : 1);
+    const sc = rows.filter(x => !x.in_progress), worked = sc.length > 0;
+    const avg = k => sc.length ? sc.reduce((a, x) => a + x[k], 0) / sc.length : null;
+    const pts = worked ? { clock: RULES.punctMax * avg('clock'), hours: RULES.hoursMax * avg('hours'), location: RULES.locMax * avg('loc'), eval: avg('m_eval'), absence: avg('m_abs'), quality: avg('m_qual') }
+      : { clock: null, hours: null, location: null, eval: m.points.eval, absence: m.points.absence, quality: m.points.quality };
+    const total = worked ? pts.clock + pts.hours + pts.location + pts.eval + pts.absence + pts.quality : null;
+    const sum = k => sc.reduce((a, x) => a + (x[k] || 0), 0), plain = sc.filter(x => !x.mark);
+    return {
+      employee_id: m.employee_id, name: m.name, title: m.title, employment_status: m.employment_status, rate: m.rate, worked,
+      month: main, week_start: mon, week_end: addDays(mon, 6), days: rows, days_counted: sc.length,
+      on_time: sc.filter(x => x.clock === 1).length, half_days: sc.filter(x => x.clock === 0.5).length, zero_days: sc.filter(x => x.clock === 0).length,
+      hours_full: sc.filter(x => x.hours === 1).length, hours_half: sc.filter(x => x.hours === 0.5).length,
+      outside_days: sc.filter(x => x.loc === 0 && !x.mark).length,
+      avg_paid_hours: worked ? r2(plain.reduce((a, x) => a + (x.paid_hours || 0), 0) / Math.max(1, plain.length)) : null,
+      points: Object.fromEntries(Object.entries(pts).map(([k, v]) => [k, r2(v)])),
+      eval_set: m.eval_set, eval_comment: m.eval_comment, absence_code: m.absence_code, quality_code: m.quality_code, codes_manual: m.codes_manual,
+      counts: m.counts, incidents: m.incidents, alerts: m.alerts, finalized_at: m.finalized_at, months: monthsInfo,
+      total: r2(total), classification: classify(total),
+      bonus_hours: r3(sum('bonus_hours')), bonus_pay: r2(sum('bonus_pay')), max_bonus_pay: r2(sum('max_bonus_pay'))
+    };
+  });
+  return { tz: base.tz, today: base.today, rules: RULES, bonus_per_week: base.bonus_per_week, week_start: mon, week_end: addDays(mon, 6), month: main, employees: out };
+}
+
 export async function yearScores(year, onlyId) {
   const tz = await companyTz(), today = localNow(tz).date, cur = today.slice(0, 7);
   const months = []; for (let m = 1; m <= 12; m++) { const mo = `${year}-${pad(m)}`; if (mo <= cur) months.push(mo); }
@@ -343,6 +384,11 @@ export default async function handler(req, res) {
         return json(res, 200, { ok: true, bonus: await bonusSummary(emp.id) });
       }
       if (u.searchParams.get('bonus') === '1') return json(res, 200, { bonus: await bonusSummary(emp.id) });
+      const week = u.searchParams.get('week');
+      if (okDay(week)) {
+        const r = await weekScores(week, emp.id), prev = await weekScores(addDays(r.week_start, -7), emp.id);
+        return json(res, 200, { ...r, me: r.employees[0] || null, prev: prev.employees[0] ? { total: prev.employees[0].total, week_start: prev.week_start } : null, employees: undefined, bonus: await bonusSummary(emp.id) });
+      }
       if (okMonth(month)) { const r = await monthScores(month, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined, bonus: await bonusSummary(emp.id) }); }
       if (year >= 2000 && year <= 2100) { const r = await yearScores(year, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined }); }
       return json(res, 400, { error: 'Choose a month or a year.' });
@@ -359,6 +405,8 @@ export default async function handler(req, res) {
         const rows = await sql`SELECT b.*,e.name FROM bonus_requests b JOIN employees e ON e.id=b.employee_id ORDER BY CASE b.status WHEN 'pending' THEN 0 ELSE 1 END, b.created_at DESC LIMIT 200`;
         return json(res, 200, { requests: rows.map(r => ({ ...r, id: String(r.id), employee_id: String(r.employee_id), hours: Number(r.hours), amount: Number(r.amount), approved_amount: r.approved_amount == null ? null : Number(r.approved_amount) })), bonus_per_week: await bonusPerWeek() });
       }
+      if (okDay(u.searchParams.get('week'))) return json(res, 200, await weekScores(u.searchParams.get('week')));
+      if (okMonth(month) && u.searchParams.get('employeeId')) return json(res, 200, await monthScores(month, Number(u.searchParams.get('employeeId'))));
       if (okMonth(month)) return json(res, 200, await monthScores(month));
       if (year >= 2000 && year <= 2100) return json(res, 200, await yearScores(year));
       return json(res, 400, { error: 'Choose a month or a year.' });
