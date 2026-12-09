@@ -2007,7 +2007,7 @@
     try{
       perfData=mode==='year'?await api(`/api/performance?year=${a.getFullYear()}`):mode==='week'?await api(`/api/performance?week=${iso(a)}`):await api(`/api/performance?month=${perfMonthKey()}`);
       const sel=$('perfTz');if(!sel.options.length){const list=PERF_TZ.includes(perfData.tz)?PERF_TZ:[perfData.tz,...PERF_TZ];sel.innerHTML=list.map(z=>`<option>${esc(z)}</option>`).join('');}sel.value=perfData.tz;
-      if(perfData.bonus_per_week!=null&&document.activeElement!==$('perfBonusRate'))$('perfBonusRate').value=perfData.bonus_per_week;
+      renderBonusBox();
       if(!$('perfExplainBody').dataset.ready){$('perfExplainBody').innerHTML=perfGuideHtml(false,25,perfData.bonus_per_week);$('perfExplainBody').dataset.ready='1';}
       mode==='year'?renderPerfYear():renderPerfMonth();
     }catch(e){$('perfRows').innerHTML=`<tr><td colspan="10">${esc(displayMessage(e.payload||e.message))}</td></tr>`;}
@@ -2031,7 +2031,7 @@
         <td><select class="perfCode" data-perf-a="${e.employee_id}"${lock}><option value="">Auto · ${e.absence_code===0?'none':'absent'} (${P.absence})</option><option value="0"${e.codes_manual.absence&&e.absence_code===0?' selected':''}>0 · none (10)</option><option value="1"${e.codes_manual.absence&&e.absence_code===1?' selected':''}>1 · absent (0)</option></select><div class="muted small">${e.counts.absences} this month · ${e.counts.absences_6mo} in 6 mo</div></td>
         <td><select class="perfCode" data-perf-q="${e.employee_id}"${lock}><option value="">Auto · ${P.quality}</option><option value="0"${e.codes_manual.quality&&e.quality_code===0?' selected':''}>0 · none (20)</option><option value="1"${e.codes_manual.quality&&e.quality_code===1?' selected':''}>1 · one (5)</option><option value="2"${e.codes_manual.quality&&e.quality_code===2?' selected':''}>2 · both (0)</option></select><div class="muted small">${e.counts.complaints} complaint · ${e.counts.touchups} touch-up</div></td>
         <td class="perfTotal">${perfBarHtml(e.total)}${e.classification?`<div class="perfClass ${classCls(e.classification)}">${esc(e.classification)}</div>`:''}${e.finalized_at?'<span class="perfFinal">Finalized</span>':''}</td>
-        <td><b>$${Number(e.bonus_pay).toFixed(2)}</b><div class="muted small">${Number(e.bonus_hours).toFixed(3)} h${e.max_bonus_pay?` · of $${Number(e.max_bonus_pay).toFixed(2)} at 100%`:''}</div></td>
+        <td><b>$${Number(e.bonus_pay).toFixed(2)}</b><div class="muted small">${Number(e.bonus_hours).toFixed(3)} h${e.max_bonus_pay?` · of $${Number(e.max_bonus_pay).toFixed(2)} at 100%`:''}</div>${e.bonus_custom?`<div class="brOwn">Own: ${esc(hpw(e.bonus_per_week))}</div>`:''}</td>
         <td><button class="mini secondary" data-perf-open="${e.employee_id}" type="button">Details</button>${e.finalized_at?'':`<button class="mini primary" data-perf-fin="${e.employee_id}" type="button">Finalize${wk?' '+esc(monName(e.month).slice(0,3)):''}</button>`}</td></tr>`;}).join('')||`<tr><td colspan="10" class="muted">${perfWho==='terminated'?'No terminated painters worked in this period.':'No painters.'}</td></tr>`;
     const codes=async(id)=>{const qv=document.querySelector(`[data-perf-q="${id}"]`).value,av=document.querySelector(`[data-perf-a="${id}"]`).value,e=perfData.employees.find(x=>x.employee_id===id);
       try{const j=await api('/api/performance',{method:'PATCH',body:JSON.stringify({action:'codes',employeeId:Number(id),month:e?e.month:perfMonthKey(),quality_code:qv,absence_code:av})});updatePerfRow(j.employee);toast('Saved.');}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
@@ -2052,6 +2052,17 @@
     else loadPerf();
     if(perfCur===emp.employee_id&&!$('perfPanel').classList.contains('hide'))renderPerfPanel();
   }
+  const hpw=v=>`${Number(v).toFixed(2).replace(/\.?0+$/,'')} h/week`,fmtD=d=>new Date(d+'T12:00:00').toLocaleDateString([],{month:'short',day:'numeric',year:'numeric'}),todayYmd=()=>iso(new Date());
+  // Company bonus hours: the base value, then each dated change (upcoming ones can be removed).
+  function renderBonusBox(){
+    if(!perfData)return;const t=todayYmd(),list=perfData.bonus_company||[];
+    $('perfBonusNow').textContent=`· all painters now: ${hpw(perfData.bonus_per_week)}`;
+    if(document.activeElement!==$('perfBonusRate')&&!$('perfBonusRate').dataset.touched)$('perfBonusRate').value=perfData.bonus_per_week;
+    if(!$('perfBonusStart').value)$('perfBonusStart').value=t;
+    $('perfBonusSched').innerHTML=`<div class="brItem"><span>${list.length?`Until ${esc(fmtD(list[0].start))}`:'From the start'}</span><b>${hpw(perfData.bonus_base)}</b></div>`+list.map(c=>`<div class="brItem${c.start>t?' upcoming':''}"><span>From ${esc(fmtD(c.start))}${c.start>t?' <span class="adjTag">upcoming</span>':''}</span><b>${hpw(c.per_week)}</b><button class="mini secondary" data-br-x="${c.id}" type="button">Remove</button></div>`).join('');
+    document.querySelectorAll('#perfBonusSched [data-br-x]').forEach(b=>b.onclick=()=>removeBonusRate(b.dataset.brX));
+  }
+  async function removeBonusRate(id,after){if(!confirm('Remove this bonus change? Days from that date go back to the hours before it (bonuses already requested do not change).'))return;try{await api('/api/performance',{method:'PATCH',body:JSON.stringify({action:'bonus_rate_delete',id:Number(id)})});toast('Change removed.');await loadPerf();if(after)after();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}}
   const monthOf=async(id,month)=>(await api(`/api/performance?month=${month}&employeeId=${id}`)).employees[0];
   async function perfFinalize(id){
     let e=perfData.employees.find(x=>x.employee_id===id)||perfPanelEmp;
@@ -2083,6 +2094,11 @@
         <div class="formGrid two empForm"><label>Score<input id="ppEval" type="number" min="0" max="25" step="0.5" inputmode="decimal" value="${e.eval_set?P.eval:''}" placeholder="18"${dis}/></label><label>Comment (optional)<input id="ppEvalC" maxlength="500" value="${esc(e.eval_comment||'')}"${dis}/></label></div></div>
       <h4>Every day</h4><p class="muted small">Mark a day (No show, Absent, Unpaid, Paid or Approved leave) or adjust its credit. Pay and hours never change.</p>
       ${weeks||'<div class="dashEmpty">No workdays this month.</div>'}
+      <div class="perfMonthBox" id="ppBonusBox"><h4>Bonus hours for ${esc(e.name)}</h4>
+        <p class="muted small">Now: <b>${esc(hpw(e.bonus_per_week))}</b> ${e.bonus_custom?'(own hours)':'(company hours, the same as all painters)'}. Give this painter their own hours from a date, or put them back on the company hours. Days before the date keep their hours; bonuses already requested never change.</p>
+        <div class="brRow"><label>Hours a week<input id="ppBrH" type="number" min="0" max="10" step="0.01" inputmode="decimal" value="${e.bonus_custom?e.bonus_per_week:''}" placeholder="${perfData&&perfData.bonus_per_week!=null?perfData.bonus_per_week:'0.65'}"/></label><label>Starting<input id="ppBrD" type="date" value="${todayYmd()}"/></label><button class="mini primary" id="ppBrSave" type="button">Save own hours</button>${(e.bonus_changes||[]).length?`<button class="mini secondary" id="ppBrCo" type="button">Back to company hours</button>`:''}</div>
+        ${(e.bonus_changes||[]).length?`<div class="brSched">${e.bonus_changes.map(c=>`<div class="brItem${c.start>todayYmd()?' upcoming':''}"><span>From ${esc(fmtD(c.start))}${c.start>todayYmd()?' <span class="adjTag">upcoming</span>':''}</span><b>${c.per_week==null?'Company hours':esc(hpw(c.per_week))}</b><button class="mini secondary" data-pbr-x="${c.id}" type="button">Remove</button></div>`).join('')}</div>`:''}
+      </div>
       <div class="perfMonthBox"><h4>Absence and complaints</h4>
         <div class="formGrid two empForm">
           <label>Absent without notice<select id="ppA"${dis}><option value="">Auto from records (${P.absence})</option><option value="0"${e.codes_manual.absence&&e.absence_code===0?' selected':''}>0 · none (10)</option><option value="1"${e.codes_manual.absence&&e.absence_code===1?' selected':''}>1 · one or more (0)</option></select></label>
@@ -2108,6 +2124,13 @@
     if($('piAdd'))$('piAdd').onclick=()=>{if(!$('piWhy').value.trim())return $('ppMsg').textContent='Write what happened.';P2({action:'incident_add',date:$('piDate').value,kind:$('piKind').value,project:$('piProj').value,reason:$('piWhy').value,excused:$('piExc').checked},'Incident recorded.');};
     document.querySelectorAll('[data-inc-x]').forEach(b=>b.onclick=()=>{if(confirm('Delete this incident?'))P2({action:'incident_delete',id:Number(b.dataset.incX)},'Deleted.');});
     if($('ppFinal'))$('ppFinal').onclick=()=>perfFinalize(e.employee_id);
+    const brSave=async(per)=>{const d=$('ppBrD').value;if(!d)return toast('Choose the start date.','bad');
+      if(per!==null&&per==='')return toast('Enter the hours a week.','bad');
+      if(!confirm(per===null?`Put ${e.name} back on the company hours from ${fmtD(d)}?`:`Give ${e.name} ${per} bonus hours per full week at 100%, starting ${fmtD(d)}?\n\nDays before ${fmtD(d)} keep their hours. Bonuses already requested do not change.`))return;
+      try{await api('/api/performance',{method:'PATCH',body:JSON.stringify({action:'bonus_rate',employeeId:Number(e.employee_id),perWeek:per===null?null:Number(per),startDate:d})});toast('Bonus hours saved.');reloadPerfPanel();}catch(err){toast(displayMessage(err.payload||err.message),'bad');}};
+    $('ppBrSave').onclick=()=>brSave($('ppBrH').value);
+    if($('ppBrCo'))$('ppBrCo').onclick=()=>brSave(null);
+    document.querySelectorAll('[data-pbr-x]').forEach(b=>b.onclick=()=>removeBonusRate(b.dataset.pbrX,()=>reloadPerfPanel()));
     if($('ppReopen'))$('ppReopen').onclick=()=>{const r=prompt('Why reopen this month? (kept in the history)');if(r&&r.trim())P2({action:'reopen',month:e.month,reason:r.trim()},'Month reopened.');};
   }
   function renderPerfYear(){
@@ -2139,7 +2162,10 @@
     document.querySelectorAll('[data-perf-who]').forEach(b=>b.onclick=()=>{perfWho=b.dataset.perfWho;perfData&&(perfBar.mode()==='year'?renderPerfYear():renderPerfMonth());});
     $('perfSearch').oninput=()=>perfData&&(perfBar.mode()==='year'?renderPerfYear():renderPerfMonth());
     $('perfTz').onchange=async()=>{try{await api('/api/performance',{method:'PATCH',body:JSON.stringify({timezone:$('perfTz').value})});toast('Time zone saved.');loadPerf();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
-    $('perfBonusSave').onclick=async()=>{const v=$('perfBonusRate').value;if(!confirm(`Set the bonus to ${v} hours per full week at 100%?\n\nIt applies to every bonus not yet requested.`))return;try{await api('/api/performance',{method:'PATCH',body:JSON.stringify({bonusPerWeek:Number(v)})});toast('Bonus rate saved.');$('perfExplainBody').dataset.ready='';loadPerf();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
+    $('perfBonusRate').oninput=()=>{$('perfBonusRate').dataset.touched='1';};
+    $('perfBonusSave').onclick=async()=>{const v=$('perfBonusRate').value,d=$('perfBonusStart').value;if(v===''||!d)return toast('Enter the hours and the start date.','bad');
+      if(!confirm(`Set the bonus to ${v} hours per full week at 100% for all painters, starting ${fmtD(d)}?\n\nDays before ${fmtD(d)} keep their hours. Painters with their own hours keep them. Bonuses already requested do not change.`))return;
+      try{await api('/api/performance',{method:'PATCH',body:JSON.stringify({action:'bonus_rate',perWeek:Number(v),startDate:d})});toast('Bonus hours saved.');delete $('perfBonusRate').dataset.touched;$('perfExplainBody').dataset.ready='';loadPerf();}catch(e){toast(displayMessage(e.payload||e.message),'bad');}};
     $('perfPanelClose').onclick=()=>$('perfPanel').classList.add('hide');
     document.querySelectorAll('[data-bonus-tab]').forEach(b=>b.onclick=()=>{bonusTab=b.dataset.bonusTab;renderBonusRequests();});
     if($('vacOldToggle'))$('vacOldToggle').onclick=()=>{const on=document.querySelector('.vacOld').classList.contains('hide');document.querySelectorAll('.vacOld').forEach(x=>x.classList.toggle('hide',!on));$('vacOldToggle').textContent=on?'Hide past vacation records':'Show past vacation records';};

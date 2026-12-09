@@ -74,7 +74,12 @@ const SCHEMA = [
      period_from TEXT NOT NULL, period_to TEXT NOT NULL, hours REAL NOT NULL, amount REAL NOT NULL,
      approved_amount REAL, status TEXT NOT NULL DEFAULT 'pending', note TEXT, manager_note TEXT,
      created_at TEXT NOT NULL, decided_at TEXT, decided_by INTEGER, seen_at TEXT)`,
-  `CREATE INDEX IF NOT EXISTS bonus_requests_emp ON bonus_requests(employee_id, created_at)`
+  `CREATE INDEX IF NOT EXISTS bonus_requests_emp ON bonus_requests(employee_id, created_at)`,
+  /* Dated bonus-hours changes. employee_id NULL = the company rate for everyone; per_week NULL on a
+     painter row = back to the company rate from that date. */
+  `CREATE TABLE IF NOT EXISTS bonus_rate_changes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, employee_id INTEGER REFERENCES employees(id), per_week REAL,
+     start_date TEXT NOT NULL, created_at TEXT NOT NULL, created_by INTEGER)`
 ];
 let ready = false;
 export async function ensurePerformance() {
@@ -107,11 +112,29 @@ const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 export function addMonths(month, n) { const [y, m] = month.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`; }
 const monthEnd = month => addDays(`${addMonths(month, 1)}-01`, -1);
 export const bonusPerWeek = () => settingNumber('bonus_hours_per_week', RULES.bonusPerWeekDefault);
+/* Bonus hours per full week at 100% for a painter on a day: the painter's own latest change that has
+   started, else the company's latest change that has started, else the base setting. */
+export async function bonusSchedule() {
+  await ensurePerformance();
+  const base = await bonusPerWeek();
+  const rows = await sql`SELECT id,employee_id,per_week,start_date,created_at FROM bonus_rate_changes ORDER BY start_date, id`;
+  const company = rows.filter(r => r.employee_id == null).map(r => ({ id: r.id, start: r.start_date, per_week: Number(r.per_week) }));
+  const byEmp = new Map();
+  for (const r of rows.filter(r => r.employee_id != null)) {
+    const k = String(r.employee_id); if (!byEmp.has(k)) byEmp.set(k, []);
+    byEmp.get(k).push({ id: r.id, start: r.start_date, per_week: r.per_week == null ? null : Number(r.per_week) });
+  }
+  const last = (list, d) => { let x = null; for (const r of list || []) if (r.start <= d) x = r; return x; };
+  const companyOn = d => { const c = last(company, d); return c ? c.per_week : base; };
+  const on = (empId, d) => { const p = last(byEmp.get(String(empId)), d); return p && p.per_week != null ? p.per_week : companyOn(d); };
+  const custom = (empId, d) => { const p = last(byEmp.get(String(empId)), d); return !!(p && p.per_week != null); };
+  return { base, company, byEmp, on, companyOn, custom };
+}
 
 /* Scores for one month 'YYYY-MM' for every employee, or one. */
 export async function monthScores(month, onlyId) {
   await ensurePerformance();
-  const tz = await companyTz(), minimum = await settingNumber('project_completed_min_paid_hours', 8), perWeek = await bonusPerWeek();
+  const tz = await companyTz(), minimum = await settingNumber('project_completed_min_paid_hours', 8), sched = await bonusSchedule();
   const today = localNow(tz).date;
   const first = `${month}-01`, last = monthEnd(month);
   const days = []; for (let d = first; d <= last && d <= today; d = addDays(d, 1)) if (weekday(d) >= 1 && weekday(d) <= 5) days.push(d);
@@ -182,8 +205,8 @@ export async function monthScores(month, onlyId) {
       } else continue;
       const zero = row.mark && MARKS[row.mark].credit === 0;
       row.perf = zero ? 0 : r2(row.clock * RULES.punctMax + row.hours * RULES.hoursMax + row.loc * RULES.locMax + evalPts + absPts + qualPts);
-      const bh = d >= RULES.bonusFrom ? perWeek / 5 * row.perf / 100 : 0;
-      row.bonus_hours = r3(bh); row.bonus_pay = r2(bh * rate); row.rate = r2(rate);
+      const perWeek = sched.on(e.id, d), bh = d >= RULES.bonusFrom ? perWeek / 5 * row.perf / 100 : 0;
+      row.bonus_hours = r3(bh); row.bonus_pay = r2(bh * rate); row.rate = r2(rate); row.per_week = perWeek;
       row.max_bonus_pay = d >= RULES.bonusFrom ? r2(perWeek / 5 * rate) : 0;
       dayRows.push(row);
     }
@@ -223,10 +246,11 @@ export async function monthScores(month, onlyId) {
       counts: { absences: absMonth, no_shows: noShowMonth, absences_6mo: absSix, complaints, touchups },
       alerts, finalized_at: inp.finalized_at || null,
       total: r2(total), classification: classify(total),
-      bonus_hours: r3(bonusHours), bonus_pay: r2(bonusPay), max_bonus_pay: r2(maxPay)
+      bonus_hours: r3(bonusHours), bonus_pay: r2(bonusPay), max_bonus_pay: r2(maxPay),
+      bonus_per_week: sched.on(e.id, today), bonus_custom: sched.custom(e.id, today), bonus_changes: sched.byEmp.get(String(e.id)) || []
     });
   }
-  return { tz, month, today, rules: RULES, bonus_per_week: perWeek, employees: out };
+  return { tz, month, today, rules: RULES, bonus_per_week: sched.companyOn(today), bonus_base: sched.base, bonus_company: sched.company, employees: out };
 }
 
 /* Scores for one Monday-Friday week. The daily rules average the week's days; the
@@ -264,10 +288,11 @@ export async function weekScores(anyDay, onlyId) {
       eval_set: m.eval_set, eval_comment: m.eval_comment, absence_code: m.absence_code, quality_code: m.quality_code, codes_manual: m.codes_manual,
       counts: m.counts, incidents: m.incidents, alerts: m.alerts, finalized_at: m.finalized_at, months: monthsInfo,
       total: r2(total), classification: classify(total),
-      bonus_hours: r3(sum('bonus_hours')), bonus_pay: r2(sum('bonus_pay')), max_bonus_pay: r2(sum('max_bonus_pay'))
+      bonus_hours: r3(sum('bonus_hours')), bonus_pay: r2(sum('bonus_pay')), max_bonus_pay: r2(sum('max_bonus_pay')),
+      bonus_per_week: m.bonus_per_week, bonus_custom: m.bonus_custom, bonus_changes: m.bonus_changes
     };
   });
-  return { tz: base.tz, today: base.today, rules: RULES, bonus_per_week: base.bonus_per_week, week_start: mon, week_end: addDays(mon, 6), month: main, employees: out };
+  return { tz: base.tz, today: base.today, rules: RULES, bonus_per_week: base.bonus_per_week, bonus_base: base.bonus_base, bonus_company: base.bonus_company, week_start: mon, week_end: addDays(mon, 6), month: main, employees: out };
 }
 
 export async function yearScores(year, onlyId) {
@@ -277,7 +302,7 @@ export async function yearScores(year, onlyId) {
   for (const mo of months) {
     const r = await monthScores(mo, onlyId);
     for (const e of r.employees) {
-      const p = (per[e.employee_id] ||= { employee_id: e.employee_id, name: e.name, title: e.title, employment_status: e.employment_status, rate: e.rate, months: {}, notFinal: [], bonus_hours: 0, bonus_pay: 0 });
+      const p = (per[e.employee_id] ||= { employee_id: e.employee_id, name: e.name, title: e.title, employment_status: e.employment_status, rate: e.rate, bonus_per_week: e.bonus_per_week, bonus_custom: e.bonus_custom, bonus_changes: e.bonus_changes, months: {}, notFinal: [], bonus_hours: 0, bonus_pay: 0 });
       p.months[mo] = e.worked ? e.total : null;
       if (e.worked && !e.finalized_at && mo < cur) p.notFinal.push(mo);
       p.bonus_hours += e.bonus_hours || 0; p.bonus_pay += e.bonus_pay || 0;
@@ -289,7 +314,8 @@ export async function yearScores(year, onlyId) {
     return { ...p, average: r2(avg), classification: classify(avg), months_worked: vals.length, final: !p.notFinal.length, bonus_hours: r3(p.bonus_hours), bonus_pay: r2(p.bonus_pay) };
   });
   rows.filter(r => r.average != null).sort((a, b) => b.average - a.average).forEach((r, i) => { r.rank = i + 1; });
-  return { tz, rules: RULES, months, employees: rows, bonus_per_week: await bonusPerWeek() };
+  const sched = await bonusSchedule();
+  return { tz, rules: RULES, months, employees: rows, bonus_per_week: sched.companyOn(today), bonus_base: sched.base, bonus_company: sched.company };
 }
 
 /* Bonus earned per finished day since the bonus started, for one painter. */
@@ -387,9 +413,9 @@ export default async function handler(req, res) {
       const week = u.searchParams.get('week');
       if (okDay(week)) {
         const r = await weekScores(week, emp.id), prev = await weekScores(addDays(r.week_start, -7), emp.id);
-        return json(res, 200, { ...r, me: r.employees[0] || null, prev: prev.employees[0] ? { total: prev.employees[0].total, week_start: prev.week_start } : null, employees: undefined, bonus: await bonusSummary(emp.id) });
+        return json(res, 200, { ...r, bonus_per_week: r.employees[0]?.bonus_per_week ?? r.bonus_per_week, bonus_company: undefined, bonus_base: undefined, me: r.employees[0] || null, prev: prev.employees[0] ? { total: prev.employees[0].total, week_start: prev.week_start } : null, employees: undefined, bonus: await bonusSummary(emp.id) });
       }
-      if (okMonth(month)) { const r = await monthScores(month, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined, bonus: await bonusSummary(emp.id) }); }
+      if (okMonth(month)) { const r = await monthScores(month, emp.id); return json(res, 200, { ...r, bonus_per_week: r.employees[0]?.bonus_per_week ?? r.bonus_per_week, bonus_company: undefined, bonus_base: undefined, me: r.employees[0] || null, employees: undefined, bonus: await bonusSummary(emp.id) }); }
       if (year >= 2000 && year <= 2100) { const r = await yearScores(year, emp.id); return json(res, 200, { ...r, me: r.employees[0] || null, employees: undefined }); }
       return json(res, 400, { error: 'Choose a month or a year.' });
     }
@@ -419,6 +445,31 @@ export default async function handler(req, res) {
       try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); } catch { return json(res, 400, { error: 'Unknown time zone.' }); }
       await sql`INSERT INTO app_settings(key,value,updated_at) VALUES('company_timezone',${tz},${now}) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`;
       await audit('manager', manager.id, 'company_timezone_set', { tz });
+      return json(res, 200, { ok: true });
+    }
+    if (b.action === 'bonus_rate' || (b.bonusPerWeek !== undefined && b.startDate)) {
+      // A dated change: for one painter (employeeId) or for the company (no employeeId).
+      const empId = b.employeeId ? Number(b.employeeId) : null, start = String(b.startDate || '');
+      if (!okDay(start)) return json(res, 400, { error: 'Choose the date the change starts.' });
+      if (start < RULES.bonusFrom) return json(res, 400, { error: `The bonus started on ${RULES.bonusFrom}; choose that date or later.` });
+      const raw = b.action === 'bonus_rate' ? b.perWeek : b.bonusPerWeek, v = raw === null || raw === '' ? null : Number(raw);
+      if (v === null && !empId) return json(res, 400, { error: 'Enter bonus hours per week from 0 to 10.' });
+      if (v !== null && (!Number.isFinite(v) || v < 0 || v > 10)) return json(res, 400, { error: 'Enter bonus hours per week from 0 to 10.' });
+      if (empId && !(await sql`SELECT id FROM employees WHERE id=${empId}`)[0]) return json(res, 404, { error: 'Painter not found.' });
+      await ensurePerformance();
+      if (empId) await sql`DELETE FROM bonus_rate_changes WHERE employee_id=${empId} AND start_date=${start}`;
+      else await sql`DELETE FROM bonus_rate_changes WHERE employee_id IS NULL AND start_date=${start}`;
+      await sql`INSERT INTO bonus_rate_changes(employee_id,per_week,start_date,created_at,created_by) VALUES(${empId},${v},${start},${now},${manager.id})`;
+      await audit('manager', manager.id, 'bonus_rate_change', { employee_id: empId, per_week: v, start_date: start });
+      const sched = await bonusSchedule(), today = localNow(await companyTz()).date;
+      return json(res, 200, { ok: true, bonus_per_week: sched.companyOn(today), bonus_company: sched.company, changes: empId ? (sched.byEmp.get(String(empId)) || []) : undefined });
+    }
+    if (b.action === 'bonus_rate_delete') {
+      await ensurePerformance();
+      const r = (await sql`SELECT * FROM bonus_rate_changes WHERE id=${Number(b.id)}`)[0];
+      if (!r) return json(res, 404, { error: 'Change not found.' });
+      await sql`DELETE FROM bonus_rate_changes WHERE id=${r.id}`;
+      await audit('manager', manager.id, 'bonus_rate_change_removed', { employee_id: r.employee_id, per_week: r.per_week, start_date: r.start_date });
       return json(res, 200, { ok: true });
     }
     if (b.bonusPerWeek !== undefined) {

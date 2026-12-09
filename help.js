@@ -329,7 +329,7 @@ window.WC_HELP=[
 "t": "My bonus and how to request it",
 "k": "bonus request every 3 months ready to request approved denied 0.65 rate pay",
 "b": [
-"Every workday earns bonus: at 100% a full week = 0.65 hours of your pay, about 2.6 hours a month. A lower score earns less; days marked No show, Absent or Unpaid leave earn nothing.",
+"Every workday earns bonus: at 100% a full week = the bonus hours your manager set (0.65 hours of your pay to start, about 2.6 hours a month). A lower score earns less; days marked No show, Absent or Unpaid leave earn nothing.",
 "My bonus shows what is Ready to request (with the work days it covers), This month so far and This week so far, each next to what you would have at 100%.",
 "You can request your bonus once every 3 months: tap Request my bonus (add a note if you like). The date you can next ask is shown when you cannot ask yet.",
 "Your request shows Requested, then Approved (with the amount, which your manager may adjust) or Denied with your manager’s note. A red dot in the menu tells you when your manager answers."
@@ -339,7 +339,7 @@ window.WC_HELP=[
 "t": "Mi bono y cómo pedirlo",
 "k": "bono pedir cada 3 meses listo para pedir aprobado negado 0.65 tarifa pago",
 "b": [
-"Cada día de trabajo gana bono: al 100% una semana completa = 0.65 horas de su pago, unas 2.6 horas al mes. Con menos puntaje gana menos; los días marcados No se presentó, Ausente o Permiso sin pago no ganan nada.",
+"Cada día de trabajo gana bono: al 100% una semana completa = las horas de bono que fijó su gerente (0.65 horas de su pago al principio, unas 2.6 horas al mes). Con menos puntaje gana menos; los días marcados No se presentó, Ausente o Permiso sin pago no ganan nada.",
 "Mi bono muestra lo que está Listo para pedir (con los días de trabajo que cubre), Este mes hasta ahora y Esta semana hasta ahora, cada uno junto a lo que tendría al 100%.",
 "Puede pedir su bono una vez cada 3 meses: toque Pedir mi bono (agregue una nota si quiere). Cuando todavía no puede, se muestra la fecha desde la que puede pedirlo.",
 "Su pedido muestra Pedido, luego Aprobado (con el monto, que su gerente puede ajustar) o Negado con la nota de su gerente. Un punto rojo en el menú le avisa cuando su gerente responde."
@@ -857,8 +857,8 @@ window.WC_MGR_HELP=[
 "t": "Bonus: how it is worked out",
 "k": "bonus 0.65 hours per week rate daily performance change setting",
 "b": [
-"Every workday earns (0.65 ÷ 5) bonus hours × that day’s performance × the painter’s hourly rate: a full week at 100% = 0.65 hours of pay, about 2.6 hours a month. Days marked No show, Absent or Unpaid earn nothing.",
-"Change the 0.65 next to the painter search (Bonus hours per full week at 100%) and tap Save. It applies to every bonus not yet requested.",
+"Every workday earns (bonus hours ÷ 5) × that day’s performance × the painter’s hourly rate. With 0.65 bonus hours, a full week at 100% = 0.65 hours of pay, about 2.6 hours a month. Days marked No show, Absent or Unpaid earn nothing.",
+"Bonus hours per full week at 100% (tap Change): type the hours for all painters and the date the change starts, then tap Save for all painters. Days before that date keep the hours they had. The list shows each change; an upcoming one is marked and can be removed.", "One painter can have their own hours: open Details on the painter, go to Bonus hours, type the hours and the start date and tap Save own hours. Back to company hours puts them on the company hours again from the date you choose. A painter with their own hours shows an “Own” tag in the bonus column.", "Bonuses already requested never change, whatever date you choose.",
 "Each painter is paid at their own rate on that day, so a raise counts from its start date."
 ]
 },

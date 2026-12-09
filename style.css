@@ -1370,3 +1370,19 @@ button.vbar.on .vbarName{text-decoration:underline}
 .vbarChart{align-items:flex-start}.vbarChart .vbar{min-width:0}
 .vbarName .ruleNo{display:grid;width:17px;margin:0 auto 3px}
 @media(max-width:480px){.vbarName{font-size:10.5px;hyphens:auto;-webkit-hyphens:auto;overflow-wrap:normal;word-break:normal}}
+/* Dec 9: bonus hours, company-wide and per painter, with start dates */
+.bonusRateBox{border:1px solid var(--line);border-radius:14px;background:#fff;margin:10px 0;padding:0}
+.bonusRateBox>summary{list-style:none;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;flex-wrap:wrap}
+.bonusRateBox>summary::-webkit-details-marker{display:none}
+.bonusRateBox .brOpen{font-weight:800;font-size:13px;padding:6px 12px;border-radius:10px;background:#f3f4f6}
+.bonusRateBox[open] .brOpen{display:none}
+.bonusRateBox>*:not(summary){margin-left:14px;margin-right:14px}
+.bonusRateBox>p{margin-top:0}
+.brRow{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:10px}
+.brRow label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:700;margin:0}
+.brRow input{width:150px!important;margin:0!important}
+.brRow input[type=number]{width:110px!important}
+.brSched{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.brItem{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fafafa;font-size:14px;flex-wrap:wrap}
+.brItem span{flex:1;min-width:140px}.brItem.upcoming{background:#fff7ed;border-color:#fed7aa}
+.brOwn{display:inline-block;margin-top:3px;font-size:11px;font-weight:800;color:#9a3412;background:#ffedd5;border-radius:999px;padding:2px 8px}
